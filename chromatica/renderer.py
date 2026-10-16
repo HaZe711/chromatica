@@ -1,0 +1,101 @@
+"""Цикл отрисовки: с постоянной частотой берёт признаки, рисует кадры эффекта для
+каждой ленты и рассылает их на устройства и в превью."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+
+import numpy as np
+
+from chromatica.analysis.features import Features
+from chromatica.devices import Device
+from chromatica.effects.strip import EFFECTS
+from chromatica.engine import Engine
+
+
+def to_bytes(pixels: np.ndarray, brightness: float = 1.0, gamma: float = 1.0) -> bytes:
+    values = np.clip(pixels, 0.0, 1.0) ** gamma * (255.0 * brightness)
+    return np.rint(values).astype(np.uint8).tobytes()
+
+
+class Renderer:
+    """Эффект рисуется на каждом тике для всех лент, чтобы анимация шла ровно,
+    а на устройство кадр уходит не чаще, чем оно успевает показать."""
+
+    def __init__(
+        self,
+        engine: Engine,
+        devices: list[Device],
+        effect: str,
+        fps: float = 60.0,
+        brightness: float = 1.0,
+        gamma: float = 2.2,
+        on_frame: Callable[[Features, list[bytes], float], None] | None = None,
+    ):
+        self.engine = engine
+        self.devices = devices
+        self.fps = fps
+        self.brightness = brightness
+        self.gamma = gamma
+        self.on_frame = on_frame
+        self.measured_fps = 0.0
+        self._running = False
+        self._thread: threading.Thread | None = None
+        for device in devices:
+            if device.effect is None:
+                device.set_effect(effect)
+
+    @property
+    def effect_name(self) -> str:
+        """Общий эффект, если на всех лентах один и тот же, иначе пустая строка."""
+        names = {device.effect_name for device in self.devices}
+        return names.pop() if len(names) == 1 else ""
+
+    def set_effect(self, name: str) -> None:
+        if name in EFFECTS:
+            for device in self.devices:
+                device.set_effect(name)
+
+    def start(self) -> None:
+        self._running = True
+        self._thread = threading.Thread(target=self._run, name="render", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+    def _run(self) -> None:
+        period = 1.0 / self.fps
+        last = next_tick = window_start = time.perf_counter()
+        frames_in_window = 0
+        while self._running:
+            now = time.perf_counter()
+            dt, last = now - last, now
+            frames_in_window += 1
+            if now - window_start >= 0.5:
+                self.measured_fps = frames_in_window / (now - window_start)
+                window_start, frames_in_window = now, 0
+
+            features = self.engine.features
+            previews = []
+            for device in self.devices:
+                pixels = device.effect.render(features, dt)
+                brightness = self.brightness * device.brightness
+                if device.output is not None and device.enabled and now >= device.next_send:
+                    device.output.send(to_bytes(pixels, brightness, self.gamma))
+                    device.next_send = max(device.next_send + 1.0 / device.fps, now - period)
+                # В превью уходят перцептивные значения: монитор сам применит гамму.
+                previews.append(to_bytes(pixels, brightness))
+            if self.on_frame is not None:
+                self.on_frame(features, previews, self.measured_fps)
+
+            next_tick += period
+            delay = next_tick - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            else:
+                next_tick = time.perf_counter()  # отстали: не пытаемся догонять пачкой кадров

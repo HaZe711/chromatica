@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chromatica</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Chromatica</h1>
+    <div class="status">
+      <span id="connection" class="chip off">нет связи</span>
+      <span id="device" class="chip"></span>
+      <span id="fps" class="chip"></span>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="section-head">
+        <h2>Ленты</h2>
+        <div id="effects" class="segmented"></div>
+      </div>
+      <div id="strips" class="strips"></div>
+    </section>
+
+    <section>
+      <h2>Спектр</h2>
+      <canvas id="spectrum" class="spectrum"></canvas>
+      <div class="meters" id="meters"></div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2>История, 6 с</h2>
+        <div class="legend">
+          <span style="--c: var(--bass)">бас</span>
+          <span style="--c: var(--mid)">середина</span>
+          <span style="--c: var(--high)">верха</span>
+          <span style="--c: var(--kick)">бочка</span>
+          <span style="--c: var(--onset)">онсет</span>
+        </div>
+      </div>
+      <canvas id="history" class="history"></canvas>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
