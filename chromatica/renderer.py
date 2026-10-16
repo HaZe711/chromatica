@@ -13,6 +13,7 @@ from chromatica.analysis.features import Features
 from chromatica.devices import Device
 from chromatica.effects.strip import EFFECTS
 from chromatica.engine import Engine
+from chromatica.palette import Palette, PaletteManager
 
 
 def to_bytes(pixels: np.ndarray, brightness: float = 1.0, gamma: float = 1.0) -> bytes:
@@ -32,14 +33,19 @@ class Renderer:
         fps: float = 60.0,
         brightness: float = 1.0,
         gamma: float = 2.2,
+        palettes: PaletteManager | None = None,
         on_frame: Callable[[Features, list[bytes], float], None] | None = None,
+        on_palette: Callable[[Palette], None] | None = None,
     ):
         self.engine = engine
         self.devices = devices
         self.fps = fps
         self.brightness = brightness
         self.gamma = gamma
+        self.palettes = palettes or PaletteManager()
         self.on_frame = on_frame
+        self.on_palette = on_palette
+        self.palette = Palette.from_colors(self.palettes.base_colors())
         self.measured_fps = 0.0
         self._running = False
         self._thread: threading.Thread | None = None
@@ -72,6 +78,7 @@ class Renderer:
         period = 1.0 / self.fps
         last = next_tick = window_start = time.perf_counter()
         frames_in_window = 0
+        palette_sent = 0.0
         while self._running:
             now = time.perf_counter()
             dt, last = now - last, now
@@ -81,9 +88,14 @@ class Renderer:
                 window_start, frames_in_window = now, 0
 
             features = self.engine.features
+            self.palette = palette = self.palettes.update(features, dt)
+            if self.on_palette is not None and now - palette_sent >= 0.1:
+                self.on_palette(palette)  # палитра меняется медленно: 10 раз в секунду хватает
+                palette_sent = now
+
             previews = []
             for device in self.devices:
-                pixels = device.effect.render(features, dt)
+                pixels = device.effect.render(features, dt, palette)
                 brightness = self.brightness * device.brightness
                 if device.output is not None and device.enabled and now >= device.next_send:
                     device.output.send(to_bytes(pixels, brightness, self.gamma))

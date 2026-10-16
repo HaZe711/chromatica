@@ -13,7 +13,8 @@ from chromatica.devices import preview_device, wled_device
 from chromatica.effects.strip import EFFECTS
 from chromatica.engine import Engine, SilentSource
 from chromatica.renderer import Renderer
-from chromatica.server import Hub, create_app, frame_message
+from chromatica.palette import PaletteManager
+from chromatica.server import Hub, create_app, frame_message, palette_message, palette_state_message
 from chromatica.settings import Settings
 
 log = logging.getLogger("chromatica")
@@ -37,6 +38,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8765, help="порт веб-интерфейса")
     parser.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     parser.add_argument("--silent", action="store_true", help="без захвата звука (проверка интерфейса)")
+    parser.add_argument("--demo", action="store_true", help="встроенный синтетический трек вместо системного звука")
     return parser.parse_args()
 
 
@@ -64,6 +66,10 @@ def main() -> None:
 
     if args.silent:
         source = SilentSource()
+    elif args.demo:
+        from chromatica.audio.demo import DemoSource
+
+        source = DemoSource()
     else:
         from chromatica.audio.loopback import LoopbackSource
 
@@ -73,6 +79,13 @@ def main() -> None:
     log.info("Звук: %s, %d Гц", source.device_name, source.sample_rate)
 
     hub = Hub()
+
+    def palette_changed(persist: bool) -> None:
+        if persist:
+            settings.update_palette(palettes.to_settings())
+        hub.publish(palette_state_message(palettes))
+
+    palettes = PaletteManager(settings.palette, on_change=palette_changed)
     renderer = Renderer(
         engine,
         devices,
@@ -80,7 +93,9 @@ def main() -> None:
         fps=args.fps,
         brightness=args.brightness,
         gamma=args.gamma,
+        palettes=palettes,
         on_frame=lambda features, previews, fps: hub.publish(frame_message(features, previews, fps)),
+        on_palette=lambda palette: hub.publish(palette_message(palette)),
     )
     info = {"device": source.device_name, "sample_rate": source.sample_rate}
     app = create_app(renderer, hub, settings, info)

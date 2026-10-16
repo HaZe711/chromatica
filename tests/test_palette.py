@@ -1,0 +1,209 @@
+import numpy as np
+
+from chromatica.analysis.features import Features
+from chromatica.palette import (
+    DEFAULT_PRESET,
+    LUT_SIZE,
+    N_COLORS,
+    PRESETS,
+    SCENE,
+    Palette,
+    PaletteManager,
+    adapt,
+    from_oklab,
+    to_oklab,
+)
+
+
+def mood(**values) -> Features:
+    f = Features.silent(64)
+    for key, value in values.items():
+        setattr(f, key, value)
+    return f
+
+
+def settle(manager: PaletteManager, f: Features | None = None) -> Palette:
+    for _ in range(200):
+        palette = manager.update(f or Features.silent(64), 1 / 30)
+    return palette
+
+
+def test_oklab_round_trip():
+    rgb = np.random.default_rng(0).random((50, 3))
+    assert np.allclose(from_oklab(to_oklab(rgb)), rgb, atol=1e-6)
+
+
+def test_presets_are_well_formed():
+    for name, colors in PRESETS.items():
+        assert np.asarray(colors).shape == (N_COLORS, 3), name
+
+
+def test_lut_passes_through_key_colors_and_wraps():
+    palette = Palette.from_colors(PRESETS["Неон"])
+    assert palette.lut.shape == (LUT_SIZE, 3)
+    for k, color in enumerate(PRESETS["Неон"]):
+        assert np.allclose(palette.sample(k / N_COLORS), color, atol=2e-3)
+    assert np.allclose(palette.sample(0.0), palette.sample(1.0))
+    assert palette.sample(np.linspace(0, 1, 10)).shape == (10, 3)
+
+
+def test_adapt_warms_and_cools():
+    colors = np.asarray(PRESETS["Радуга"], np.float32)
+    warm = adapt(colors, mood(brightness=0.0, energy=0.5))
+    cool = adapt(colors, mood(brightness=1.0, energy=0.5))
+    # У «холодной» версии больше синего относительно красного.
+    assert (cool[:, 2] - cool[:, 0]).mean() > (warm[:, 2] - warm[:, 0]).mean() + 0.1
+
+
+def test_adapt_energy_controls_saturation():
+    colors = np.asarray(PRESETS["Неон"], np.float32)
+    chroma = lambda c: np.hypot(to_oklab(c)[:, 1], to_oklab(c)[:, 2]).mean()
+    assert chroma(adapt(colors, mood(energy=1.0, brightness=0.5))) > chroma(adapt(colors, mood(energy=0.0, brightness=0.5))) * 1.5
+
+
+def test_scene_mode_follows_scene_palette():
+    manager = PaletteManager()
+    assert manager.mode == SCENE
+    manager.set_scene_palette("Краски")
+    assert np.allclose(settle(manager).colors, PRESETS["Краски"], atol=2e-3)
+    manager.set_scene_palette("нет такой")
+    assert manager.scene_palette == DEFAULT_PRESET
+
+
+def test_edit_save_reset_delete():
+    changes = []
+    manager = PaletteManager(on_change=changes.append)
+    manager.select("Лава")
+    manager.set_color(0, [0.0, 0.0, 1.0])
+    state = manager.state()
+    assert state["modified"] and state["colors"][0] == [0.0, 0.0, 1.0]
+
+    manager.reset()
+    assert not manager.modified and np.allclose(manager.colors, PRESETS["Лава"])
+
+    manager.set_color(1, [0.0, 1.0, 0.0])
+    assert not manager.save("Лава")  # встроенные пресеты не перезаписываются
+    assert manager.save("Моя")
+    assert manager.preset == "Моя" and not manager.modified
+    manager.set_color(1, [1.0, 1.0, 1.0])
+    manager.reset()
+    assert np.allclose(manager.colors[1], [0.0, 1.0, 0.0])
+
+    manager.delete("Моя")
+    assert "Моя" not in manager.user_presets and manager.preset == DEFAULT_PRESET
+    assert changes and all(persist for persist in changes)
+
+
+def test_editing_scene_palette_switches_to_preset():
+    manager = PaletteManager()
+    manager.set_scene_palette("Океан")
+    manager.set_color(2, [1.0, 0.0, 0.0])
+    assert manager.mode == "preset" and manager.preset == "Океан" and manager.modified
+
+
+def test_settings_round_trip_and_bad_data():
+    manager = PaletteManager()
+    manager.select("Закат")
+    manager.set_color(3, [0.5, 0.5, 0.5])
+    manager.save("Серый закат")
+    manager.set_adaptive(True)
+    restored = PaletteManager(manager.to_settings())
+    assert restored.preset == "Серый закат" and restored.adaptive
+    assert np.allclose(restored.colors, manager.colors)
+
+    broken = PaletteManager({"preset": "удалённый", "colors": [[1, 2]], "user_presets": {"x": "мусор"}})
+    assert broken.preset == DEFAULT_PRESET and broken.user_presets == {}
+
+
+def test_transition_is_gradual():
+    manager = PaletteManager()
+    manager.select("Радуга")
+    settle(manager)
+    manager.select("Океан")
+    first = manager.update(Features.silent(64), 1 / 60).colors
+    assert not np.allclose(first, PRESETS["Океан"], atol=0.05)
+    assert np.allclose(settle(manager).colors, PRESETS["Океан"], atol=2e-3)
+
+
+# ---------- автовыбор ----------
+
+from chromatica.palette import AUTO, ChangeDetector, palette_character, rank_presets  # noqa: E402
+
+
+def test_preset_character():
+    lava, _ = palette_character(PRESETS["Лава"])
+    ocean, _ = palette_character(PRESETS["Океан"])
+    assert lava > 0.6 and ocean < -0.4
+
+
+def test_ranking_follows_music():
+    warm_and_loud = mood(brightness=0.05, energy=0.9)
+    cool_and_calm = mood(brightness=0.95, energy=0.2)
+    assert rank_presets(PRESETS, warm_and_loud)[0][1] in {"Лава", "Закат", "Янтарь"}
+    assert rank_presets(PRESETS, cool_and_calm)[0][1] in {"Океан", "Аврора"}
+
+
+def frame(level=0.0, bass=0.0, mid=0.0, high=0.0, **slow) -> Features:
+    f = mood(**slow)
+    f.level, f.bass, f.mid, f.high = level, bass, mid, high
+    return f
+
+
+def run_detector(detector, f, seconds, dt=1 / 30):
+    events = []
+    for _ in range(int(seconds / dt)):
+        event = detector.update(f, dt)
+        if event:
+            events.append(event)
+    return events
+
+
+def test_detector_finds_new_track_and_new_section():
+    detector = ChangeDetector()
+    verse = frame(level=0.5, bass=0.3, mid=0.6, high=0.3)
+    drop = frame(level=0.9, bass=0.9, mid=0.5, high=0.8)
+    assert run_detector(detector, verse, 30) == []                 # ровная часть: тихо
+    assert run_detector(detector, drop, 10) == ["section"]         # дроп — новая часть, один раз
+    assert run_detector(detector, frame(level=0.0), 3) == []       # пауза между треками
+    assert run_detector(detector, verse, 2) == ["track"]           # и новый трек после неё
+
+
+def test_auto_mode_picks_switches_and_does_not_flicker():
+    changes = []
+    manager = PaletteManager(on_change=changes.append)
+    manager.select(AUTO)
+    warm = frame(level=0.6, bass=0.9, mid=0.4, high=0.1, brightness=0.05, energy=0.9)
+    cool = frame(level=0.6, bass=0.1, mid=0.4, high=0.9, brightness=0.95, energy=0.2)
+
+    for _ in range(30):
+        manager.update(warm, 1 / 30)
+    first = manager.auto_current
+    assert first in {"Лава", "Закат", "Янтарь"}
+    assert np.allclose(manager.base_colors(), PRESETS[first])
+
+    # Характер сменился сразу после выбора: раньше минимального времени палитра не меняется.
+    for _ in range(int(10 * 30)):
+        manager.update(cool, 1 / 30)
+    assert manager.auto_current == first
+
+    # Спустя достаточное время постепенная проверка переключает на холодный пресет.
+    for _ in range(int(40 * 30)):
+        manager.update(cool, 1 / 30)
+    assert manager.auto_current in {"Океан", "Аврора"} and manager.auto_reason
+
+    # Правка цвета в автовыборе превращает текущий пресет в ручной.
+    current = manager.auto_current
+    manager.set_color(0, [1.0, 1.0, 1.0])
+    assert manager.mode == "preset" and manager.preset == current and manager.modified
+
+
+def test_candidates_limit_auto_choice_and_persist():
+    manager = PaletteManager()
+    manager.set_candidates(["Неон", "Синтвейв", "нет такого"])
+    assert manager.auto_candidates == ["Неон", "Синтвейв"]
+    manager.select(AUTO)
+    manager.update(frame(level=0.6, brightness=0.05, energy=0.9), 1 / 30)
+    assert manager.auto_current in {"Неон", "Синтвейв"}
+    manager.set_candidates([])  # пустой список игнорируется
+    restored = PaletteManager(manager.to_settings())
+    assert restored.mode == AUTO and restored.auto_candidates == ["Неон", "Синтвейв"]

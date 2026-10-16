@@ -1,0 +1,841 @@
+// Полноэкранная визуализация на WebGL2.
+//
+// Кадр: [частицы: обновление состояния → отрисовка точек в слой uParticles] →
+// сцена (GLSL из web/scenes) рисует в HDR-буфер и видит свой прошлый кадр
+// (uPrev) → bloom (dual-filter: даунсемпл с порогом, затем апсемпл с
+// накоплением) → композит: тональная компрессия ACES, виньетка, дизеринг.
+
+import { createPaletteUI } from "/static/palette-ui.js";
+
+const SPECTRUM_BINS = 64;
+const HISTORY_ROWS = 256;   // история спектра: строка на каждые 1/60 с, ~4.3 с
+const HISTORY_RATE = 60;
+const LUT_SIZE = 60;
+const BLOOM_LEVELS = 6;
+
+const HASH = `
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}`;
+
+const SCENE_PRELUDE = `#version 300 es
+precision highp float;
+
+uniform sampler2D uPrev;        // прошлый кадр сцены (HDR)
+uniform sampler2D uSpectrum;    // мел-спектр 64×1, 0..1, от низких к высоким
+uniform sampler2D uHistory;     // история спектра: 64 × ${HISTORY_ROWS} строк
+uniform float uHistoryHead;     // строка с самым свежим спектром
+uniform sampler2D uPaletteLut;  // градиент общей палитры (по кругу)
+uniform vec3 uColors[6];        // опорные цвета палитры
+uniform sampler2D uParticles;   // слой с частицами этого кадра (если они есть)
+uniform sampler2D uState;       // состояние частиц (для updateParticle)
+uniform vec2 uResolution;
+uniform float uTime;            // секунды
+uniform float uMusicTime;       // «музыкальное время»: идёт быстрее, когда громче
+uniform float uDelta;
+uniform float uBass, uMid, uHigh, uLevel;
+uniform float uOnset, uKick;    // огибающие ударов: 1 в момент удара, затем затухают
+uniform float uKickCount, uOnsetCount;
+uniform float uEnergy, uPunch, uDensity, uBrightness;  // характер музыки за ~10 с
+
+in vec2 vUv;
+out vec4 outColor;
+
+#define PI 3.14159265359
+#define TAU 6.28318530718
+
+float aspect() { return uResolution.x / uResolution.y; }
+vec2 aspectPos(vec2 uv) { return (uv - 0.5) * vec2(aspect(), 1.0); }
+vec2 posToUv(vec2 p) { return p / vec2(aspect(), 1.0) + 0.5; }
+mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+
+// Коэффициент, заданный «на кадр при 60 fps», пересчитанный на реальный dt:
+// без этого обратная связь на мониторе 144 Гц затухала бы в 2.4 раза быстрее.
+float perFrame(float k) { return pow(k, uDelta * 60.0); }
+float perFrameAmount(float x) { return x * uDelta * 60.0; }
+
+// Цвет общей палитры: t по кругу, опорный цвет k стоит в t = k / 6.
+vec3 pal(float t) { return texture(uPaletteLut, vec2(t + 0.5 / ${LUT_SIZE}.0, 0.5)).rgb; }
+
+vec3 palette(float t, vec3 a, vec3 b, vec3 c, vec3 d) { return a + b * cos(TAU * (c * t + d)); }
+vec3 rainbow(float t) { return palette(t, vec3(0.5), vec3(0.5), vec3(1.0), vec3(0.0, 0.33, 0.67)); }
+${HASH}
+
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x),
+             mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
+}
+
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+  for (int i = 0; i < 5; i++) { v += a * noise(p); p = m * p; a *= 0.5; }
+  return v / 0.96875;
+}
+
+float spectrum(float x) {
+  return texture(uSpectrum, vec2(clamp(x, 0.0, 1.0) * (63.0 / 64.0) + 0.5 / 64.0, 0.5)).r;
+}
+
+// Спектр age секунд назад (до ~4 с).
+float spectrumAt(float x, float age) {
+  float row = uHistoryHead - age * ${HISTORY_RATE}.0;
+  return texture(uHistory, vec2(clamp(x, 0.0, 1.0) * (63.0 / 64.0) + 0.5 / 64.0, (row + 0.5) / ${HISTORY_ROWS}.0)).r;
+}
+
+float particleId(ivec2 cell) { return hash12(vec2(cell) + 0.5); }
+
+#line 1
+`;
+
+const SCENE_MAIN = `
+void main() { outColor = vec4(max(render(vUv), 0.0), 1.0); }
+`;
+
+const UPDATE_MAIN = `
+void main() {
+  ivec2 cell = ivec2(gl_FragCoord.xy);
+  vec4 s = texelFetch(uState, cell, 0);
+  vec2 pos = s.xy, vel = s.zw;
+  updateParticle(pos, vel, particleId(cell));
+  outColor = vec4(pos, vel);
+}
+`;
+
+const PARTICLE_MAIN = `
+in vec2 vPos;
+in vec2 vVel;
+in float vId;
+void main() {
+  vec2 d = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(d, d);
+  if (r2 > 1.0) discard;
+  vec4 c = particleColor(vPos, vVel, vId);
+  outColor = vec4(c.rgb * c.a * exp(-r2 * 3.0), 1.0);
+}
+`;
+
+const PARTICLE_VERTEX = `#version 300 es
+precision highp float;
+uniform sampler2D uState;
+uniform vec2 uResolution;
+uniform float uPointSize;
+uniform float uStateWidth;
+out vec2 vPos;
+out vec2 vVel;
+out float vId;
+out vec2 vUv;
+${HASH}
+void main() {
+  int width = int(uStateWidth);
+  ivec2 cell = ivec2(gl_VertexID % width, gl_VertexID / width);
+  vec4 s = texelFetch(uState, cell, 0);
+  float aspect = uResolution.x / uResolution.y;
+  vPos = s.xy;
+  vVel = s.zw;
+  vId = hash12(vec2(cell) + 0.5);
+  vUv = s.xy / vec2(aspect, 1.0) + 0.5;
+  gl_Position = vec4(s.x * 2.0 / aspect, s.y * 2.0, 0.0, 1.0);
+  gl_PointSize = max(1.0, uPointSize * uResolution.y / 1080.0);
+}`;
+
+const VERTEX = `#version 300 es
+out vec2 vUv;
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  vUv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const DOWNSAMPLE = `#version 300 es
+precision highp float;
+uniform sampler2D uSrc;
+uniform vec2 uTexel;
+uniform float uThreshold;  // < 0: без порога
+in vec2 vUv;
+out vec4 outColor;
+vec3 tap(vec2 uv) {
+  vec3 c = texture(uSrc, uv).rgb;
+  if (uThreshold >= 0.0) {
+    float l = max(c.r, max(c.g, c.b));
+    c *= max(l - uThreshold, 0.0) / max(l, 1e-4);
+  }
+  return c;
+}
+void main() {
+  vec2 h = uTexel * 0.5;
+  vec3 sum = tap(vUv) * 4.0 + tap(vUv - h) + tap(vUv + h) + tap(vUv + vec2(h.x, -h.y)) + tap(vUv - vec2(h.x, -h.y));
+  outColor = vec4(sum / 8.0, 1.0);
+}`;
+
+const UPSAMPLE = `#version 300 es
+precision highp float;
+uniform sampler2D uSrc;
+uniform vec2 uTexel;
+in vec2 vUv;
+out vec4 outColor;
+vec3 tap(vec2 o) { return texture(uSrc, vUv + o * uTexel).rgb; }
+void main() {
+  vec3 sum = tap(vec2(-1, 0)) + tap(vec2(1, 0)) + tap(vec2(0, -1)) + tap(vec2(0, 1))
+           + 2.0 * (tap(vec2(-0.5, 0.5)) + tap(vec2(0.5, 0.5)) + tap(vec2(0.5, -0.5)) + tap(vec2(-0.5, -0.5)));
+  outColor = vec4(sum / 12.0, 1.0);
+}`;
+
+const COMPOSITE = `#version 300 es
+precision highp float;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform vec2 uResolution;
+uniform float uBloomStrength, uExposure, uKick, uTime;
+uniform float uExact;  // 0 — киношная обработка (ACES + гамма), 1 — цвета сцены как есть
+in vec2 vUv;
+out vec4 outColor;
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void main() {
+  vec2 d = vUv - 0.5;
+  float ca = 0.006 * uKick * (1.0 - uExact);  // хроматическая аберрация на ударе
+  vec3 col = vec3(texture(uScene, vUv - d * ca).r, texture(uScene, vUv).g, texture(uScene, vUv + d * ca).b);
+  col += texture(uBloom, vUv).rgb * uBloomStrength * (1.0 - 0.7 * uExact);
+  // Цвета палитры заданы в экранных значениях: в точном режиме выводим их без
+  // тональной компрессии и повторной гаммы, иначе они выцветают.
+  vec3 graded = pow(aces(col * uExposure), vec3(1.0 / 2.2));
+  col = mix(graded, clamp(col, 0.0, 1.0), uExact);
+  float vignette = smoothstep(1.25, 0.35, length(d * vec2(uResolution.x / uResolution.y, 1.0)));
+  col *= mix(1.0, vignette, 0.45 * (1.0 - 0.8 * uExact));
+  col += (hash(gl_FragCoord.xy + fract(uTime) * 100.0) - 0.5) / 255.0;
+  outColor = vec4(col, 1.0);
+}`;
+
+// ---------- WebGL ----------
+
+const canvas = document.getElementById("screen");
+const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
+if (!gl) throw new Error("WebGL2 недоступен");
+const floatTargets = !!gl.getExtension("EXT_color_buffer_float");
+gl.bindVertexArray(gl.createVertexArray());
+
+function compile(type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(shader);
+    gl.deleteShader(shader);
+    throw new Error(log);
+  }
+  return shader;
+}
+
+const fullscreenVertex = compile(gl.VERTEX_SHADER, VERTEX);
+const particleVertex = compile(gl.VERTEX_SHADER, PARTICLE_VERTEX);
+
+function program(fragmentSource, vertexShader = fullscreenVertex) {
+  const fragment = compile(gl.FRAGMENT_SHADER, fragmentSource);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vertexShader);
+  gl.attachShader(prog, fragment);
+  gl.linkProgram(prog);
+  gl.deleteShader(fragment);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  return { prog, locations: new Map() };
+}
+
+function deleteProgram(p) {
+  if (p) gl.deleteProgram(p.prog);
+}
+
+function use(p, uniforms = {}, textures = {}) {
+  gl.useProgram(p.prog);
+  const loc = (name) => {
+    if (!p.locations.has(name)) p.locations.set(name, gl.getUniformLocation(p.prog, name));
+    return p.locations.get(name);
+  };
+  for (const [name, value] of Object.entries(uniforms)) {
+    const l = loc(name);
+    if (l === null) continue;
+    if (typeof value === "number") gl.uniform1f(l, value);
+    else if (value instanceof Float32Array) gl.uniform3fv(l, value);
+    else gl.uniform2f(l, value[0], value[1]);
+  }
+  Object.entries(textures).forEach(([name, texture], unit) => {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(loc(name), unit);
+  });
+}
+
+function texture2d({ width, height, internal, format, type, filter = gl.LINEAR, wrapS = gl.CLAMP_TO_EDGE, wrapT = gl.CLAMP_TO_EDGE, data = null }) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, width, height, 0, format, type, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapT);
+  return tex;
+}
+
+function withFramebuffer(texture, width, height) {
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  return { texture, fbo, width, height };
+}
+
+function createTarget(width, height) {
+  const tex = floatTargets
+    ? texture2d({ width, height, internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT })
+    : texture2d({ width, height, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE });
+  return withFramebuffer(tex, width, height);
+}
+
+function createStateTarget(width, height, data) {
+  const tex = texture2d({ width, height, internal: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, filter: gl.NEAREST, data });
+  return withFramebuffer(tex, width, height);
+}
+
+function destroyTarget(target) {
+  gl.deleteTexture(target.texture);
+  gl.deleteFramebuffer(target.fbo);
+}
+
+function bindTarget(target) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fbo : null);
+  gl.viewport(0, 0, target ? target.width : canvas.width, target ? target.height : canvas.height);
+}
+
+function draw(target) {
+  bindTarget(target);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+const post = {
+  down: program(DOWNSAMPLE),
+  up: program(UPSAMPLE),
+  composite: program(COMPOSITE),
+};
+
+// R16F фильтруется линейно без расширений, а float-данные в него грузятся напрямую.
+const spectrumTexture = texture2d({ width: SPECTRUM_BINS, height: 1, internal: gl.R16F, format: gl.RED, type: gl.FLOAT });
+const historyTexture = texture2d({
+  width: SPECTRUM_BINS, height: HISTORY_ROWS, internal: gl.R16F, format: gl.RED, type: gl.FLOAT,
+  wrapT: gl.REPEAT, data: new Float32Array(SPECTRUM_BINS * HISTORY_ROWS),
+});
+const paletteTexture = texture2d({ width: LUT_SIZE, height: 1, internal: gl.RGBA16F, format: gl.RGBA, type: gl.FLOAT, wrapS: gl.REPEAT });
+const blackTexture = texture2d({ width: 1, height: 1, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, data: new Uint8Array([0, 0, 0, 255]) });
+
+let targets = null;  // { scene: [A, B], particles, mips: [...] }
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (targets && canvas.width === width && canvas.height === height) return;
+  canvas.width = width;
+  canvas.height = height;
+  if (targets) [...targets.scene, targets.particles, ...targets.mips].forEach(destroyTarget);
+  const mips = [];
+  for (let i = 1; i <= BLOOM_LEVELS; i++) {
+    mips.push(createTarget(Math.max(1, width >> i), Math.max(1, height >> i)));
+  }
+  targets = {
+    scene: [createTarget(width, height), createTarget(width, height)],
+    particles: createTarget(width, height),
+    mips,
+  };
+}
+
+function clearScene() {
+  for (const t of targets.scene) {
+    bindTarget(t);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+}
+
+// ---------- палитра ----------
+
+const palette = { colors: new Float32Array(18) };
+
+function setPalette(lut, colors) {
+  const data = new Float32Array(LUT_SIZE * 4);
+  for (let i = 0; i < LUT_SIZE; i++) {
+    const c = lut[Math.floor(i * lut.length / LUT_SIZE)];
+    data.set([c[0], c[1], c[2], 1], i * 4);
+  }
+  gl.bindTexture(gl.TEXTURE_2D, paletteTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, LUT_SIZE, 1, 0, gl.RGBA, gl.FLOAT, data);
+  palette.colors = new Float32Array(colors.flat());
+}
+
+// Пока ядро не прислало палитру — радуга.
+(() => {
+  const hue = (h) => [0, 2 / 3, 1 / 3].map((o) => 0.5 + 0.5 * Math.cos(2 * Math.PI * (h + o)));
+  const lut = Array.from({ length: LUT_SIZE }, (_, i) => hue(i / LUT_SIZE));
+  setPalette(lut, Array.from({ length: 6 }, (_, k) => hue(k / 6)));
+})();
+
+// ---------- звук ----------
+
+const KEYS = ["bass", "mid", "high", "level", "onset", "kick"];
+const MOOD = ["energy", "punch", "density", "brightness"];
+const audio = {
+  target: Object.fromEntries([...KEYS, ...MOOD].map((k) => [k, 0])),
+  value: Object.fromEntries([...KEYS, ...MOOD].map((k) => [k, 0])),
+  spectrumTarget: new Float32Array(SPECTRUM_BINS),
+  spectrum: new Float32Array(SPECTRUM_BINS),
+  kickCount: 0,
+  onsetCount: 0,
+  connected: false,
+};
+
+let socket = null;
+
+function send(message) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function connect() {
+  socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.onopen = () => {
+    audio.connected = true;
+    reportScenePalette();
+  };
+  socket.onclose = () => { audio.connected = false; setTimeout(connect, 1000); };
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.type === "palette") setPalette(message.lut, message.colors);
+    if (paletteUI.handle(message)) return;
+    if (message.type !== "frame") return;
+    const f = message.features;
+    for (const k of [...KEYS, ...MOOD]) audio.target[k] = f[k] ?? 0;
+    audio.spectrumTarget.set(f.spectrum.slice(0, SPECTRUM_BINS));
+    audio.kickCount = f.kick_count;
+    audio.onsetCount = f.onset_count;
+  };
+}
+
+// Признаки приходят 60 раз в секунду, а монитор может рисовать чаще:
+// плавно подтягиваемся к последним значениям, чтобы не было ступенек.
+function smoothAudio(dt) {
+  const a = 1 - Math.exp(-dt / 0.012);
+  for (const k of [...KEYS, ...MOOD]) audio.value[k] += (audio.target[k] - audio.value[k]) * a;
+  for (let i = 0; i < SPECTRUM_BINS; i++) {
+    audio.spectrum[i] += (audio.spectrumTarget[i] - audio.spectrum[i]) * a;
+  }
+}
+
+const history = { head: 0, carry: 0 };
+
+function pushHistory(dt) {
+  history.carry += dt * HISTORY_RATE;
+  const rows = Math.min(Math.floor(history.carry), HISTORY_ROWS);
+  history.carry -= Math.floor(history.carry);
+  gl.bindTexture(gl.TEXTURE_2D, historyTexture);
+  for (let i = 0; i < rows; i++) {
+    history.head = (history.head + 1) % HISTORY_ROWS;
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, history.head, SPECTRUM_BINS, 1, gl.RED, gl.FLOAT, audio.spectrum);
+  }
+}
+
+// ---------- сцены ----------
+
+const ui = {
+  hud: document.getElementById("hud"),
+  title: document.getElementById("scene-title"),
+  stats: document.getElementById("stats"),
+  error: document.getElementById("error"),
+  params: document.getElementById("params"),
+  paletteBox: document.getElementById("palette-box"),
+};
+
+const paletteUI = createPaletteUI(document.getElementById("palette"), send);
+ui.paletteBox.addEventListener("toggle", () => {
+  paletteUI.draw();  // canvas был скрыт и не знал свой размер
+  try { localStorage.setItem("chromatica.paletteOpen", ui.paletteBox.open ? "1" : ""); } catch {}
+});
+try { ui.paletteBox.open = localStorage.getItem("chromatica.paletteOpen") === "1"; } catch {}
+
+const scenes = { list: [], index: 0, current: null };
+
+function parseMeta(source) {
+  const meta = { bloom: 0.8, threshold: 0.5, exposure: 1.0, particles: 65536, particle_size: 2.0, palette: "Радуга" };
+  const keys = "title|palette|bloom|threshold|exposure|particles|particle_size";
+  for (const [, key, value] of source.matchAll(new RegExp(`^\\/\\/\\s*(${keys})\\s*:\\s*(.+)$`, "gm"))) {
+    if (key === "title" || key === "palette") meta[key] = value.trim();
+    else if (Number.isFinite(parseFloat(value))) meta[key] = parseFloat(value);
+  }
+  return meta;
+}
+
+// Параметры сцены: `// param: имя = 1.0 [0, 2] Подпись auto=energy:0.5..1.5`
+// → uniform float имя, ползунок и (если есть auto=) режим «авто» от характера музыки.
+const NUM = "-?\\d*\\.?\\d+";
+const PARAM_RE = new RegExp(
+  `^\\/\\/\\s*param\\s*:\\s*([A-Za-z_]\\w*)\\s*=\\s*(${NUM})\\s*\\[\\s*(${NUM})\\s*,\\s*(${NUM})\\s*\\]\\s*(.*?)` +
+  `\\s*(?:auto=(-?)(\\w+)(?::(${NUM})\\.\\.(${NUM}))?)?\\s*$`, "gm");
+
+function parseParams(source) {
+  return [...source.matchAll(PARAM_RE)].map(([, name, value, min, max, label, invert, source_, from, to]) => {
+    const param = { name, value: +value, min: +min, max: +max, label: label.trim() || name };
+    if (source_) {
+      param.auto = { source: source_, invert: invert === "-", from: from !== undefined ? +from : +min, to: to !== undefined ? +to : +max };
+    }
+    return param;
+  });
+}
+
+const paramsKey = (scene) => `chromatica.params.${scene}`;
+
+function loadParamState(scene) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(paramsKey(scene)) || "{}");
+    return saved.values ? saved : { values: saved, auto: {} };  // старый формат: просто значения
+  } catch {
+    return { values: {}, auto: {} };
+  }
+}
+
+function saveParamState(scene) {
+  try {
+    localStorage.setItem(paramsKey(scene.name), JSON.stringify({ values: scene.values, auto: scene.auto }));
+  } catch {}
+}
+
+function autoValue(param) {
+  const { source, invert, from, to } = param.auto;
+  let x = audio.value[source] ?? 0;
+  if (invert) x = 1 - x;
+  return from + (to - from) * Math.min(Math.max(x, 0), 1);
+}
+
+async function fetchScene(name) {
+  const response = await fetch(`/static/scenes/${name}.glsl?t=${Date.now()}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`${name}.glsl: HTTP ${response.status}`);
+  return response.text();
+}
+
+function showError(text) {
+  ui.error.hidden = !text;
+  ui.error.textContent = text || "";
+  if (text) showHud();
+}
+
+function reportScenePalette() {
+  if (scenes.current) send({ type: "scene_palette", name: scenes.current.meta.palette });
+}
+
+function buildParticles(meta, prelude, source, previous) {
+  if (!/\bvoid\s+updateParticle\s*\(/.test(source)) return null;
+  const width = Math.max(1, Math.round(Math.sqrt(meta.particles)));
+  const update = program(prelude + source + UPDATE_MAIN);
+  const drawProgram = program(prelude + source + PARTICLE_MAIN, particleVertex);
+  // Состояние сохраняется при живой правке, если число частиц не поменялось.
+  if (previous?.particles?.width === width) {
+    const { state } = previous.particles;
+    previous.particles.state = null;
+    return { update, draw: drawProgram, width, state };
+  }
+  const aspect = canvas.width / canvas.height || 16 / 9;
+  const data = new Float32Array(width * width * 4);
+  for (let i = 0; i < width * width; i++) {
+    data[i * 4] = (Math.random() - 0.5) * aspect * 0.8;
+    data[i * 4 + 1] = (Math.random() - 0.5) * 0.8;
+  }
+  return { update, draw: drawProgram, width, state: [createStateTarget(width, width, data), createStateTarget(width, width, data)] };
+}
+
+function destroyScene(scene) {
+  if (!scene) return;
+  deleteProgram(scene.program);
+  if (scene.particles) {
+    deleteProgram(scene.particles.update);
+    deleteProgram(scene.particles.draw);
+    scene.particles.state?.forEach(destroyTarget);
+  }
+}
+
+function buildScene(name, source) {
+  const params = parseParams(source);
+  const declarations = params.map((p) => `uniform float ${p.name};`).join("\n");
+  const prelude = SCENE_PRELUDE.replace("#line 1", `${declarations}\n#line 1`);
+  const meta = parseMeta(source);
+  const compiled = program(prelude + source + SCENE_MAIN);
+  const previous = scenes.current;
+  let particles;
+  try {
+    particles = buildParticles(meta, prelude, source, previous?.name === name ? previous : null);
+  } catch (error) {
+    deleteProgram(compiled);
+    throw error;
+  }
+  destroyScene(previous);
+
+  const saved = loadParamState(name);
+  const values = Object.fromEntries(params.map((p) => {
+    const v = saved.values[p.name];
+    return [p.name, Number.isFinite(v) ? Math.min(Math.max(v, p.min), p.max) : p.value];
+  }));
+  const auto = Object.fromEntries(params.filter((p) => p.auto).map((p) => [p.name, !!saved.auto?.[p.name]]));
+  scenes.current = { name, source, meta, program: compiled, particles, params, values, auto };
+  ui.title.textContent = meta.title || name;
+  const signature = JSON.stringify(params);
+  if (previous?.name !== name || previous?.paramsSignature !== signature) buildParamControls(scenes.current);
+  scenes.current.paramsSignature = signature;
+  showError("");
+  reportScenePalette();
+}
+
+function buildParamControls(scene) {
+  ui.params.replaceChildren(...scene.params.map((p) => {
+    const step = (p.max - p.min) / 100;
+    const input = Object.assign(document.createElement("input"),
+      { type: "range", min: p.min, max: p.max, step, value: scene.values[p.name] });
+    const value = Object.assign(document.createElement("span"), { className: "value" });
+    const label = Object.assign(document.createElement("span"),
+      { className: "label", textContent: p.label, title: "Двойной клик — сбросить" });
+    input.oninput = () => {
+      scenes.current.values[p.name] = Number(input.value);
+      saveParamState(scenes.current);
+      value.textContent = Number(input.value).toFixed(2);
+    };
+    label.ondblclick = () => { input.value = p.value; input.oninput(); };
+    value.textContent = Number(input.value).toFixed(2);
+
+    const row = document.createElement("div");
+    row.className = "param";
+    row.dataset.name = p.name;
+    const autoButton = document.createElement("button");
+    autoButton.className = "auto";
+    autoButton.textContent = "авто";
+    if (p.auto) {
+      autoButton.title = `Значение следует за характером музыки (${p.auto.invert ? "обратно " : ""}${p.auto.source})`;
+      autoButton.onclick = () => {
+        const current = scenes.current;
+        current.auto[p.name] = !current.auto[p.name];
+        if (!current.auto[p.name]) input.oninput();  // фиксируем последнее авто-значение как ручное
+        saveParamState(current);
+        syncAutoControls();
+      };
+    } else {
+      autoButton.hidden = true;
+    }
+    row.append(label, input, value, autoButton);
+    return row;
+  }));
+  syncAutoControls();
+}
+
+// Ползунки в режиме «авто» показывают текущее значение и не двигаются вручную.
+function syncAutoControls() {
+  const scene = scenes.current;
+  if (!scene) return;
+  for (const row of ui.params.children) {
+    const name = row.dataset.name;
+    const on = !!scene.auto?.[name];
+    const input = row.querySelector("input");
+    row.querySelector(".auto").classList.toggle("on", on);
+    input.disabled = on;
+    if (on) {
+      input.value = scene.values[name];
+      row.querySelector(".value").textContent = scene.values[name].toFixed(2);
+    }
+  }
+}
+
+async function loadScene(index) {
+  if (!scenes.list.length) return;
+  scenes.index = (index + scenes.list.length) % scenes.list.length;
+  const { name } = scenes.list[scenes.index];
+  try {
+    buildScene(name, await fetchScene(name));
+    clearScene();
+  } catch (error) {
+    destroyScene(scenes.current);
+    scenes.current = { name, source: null, meta: parseMeta(""), program: null, particles: null, params: [], values: {}, auto: {} };
+    ui.title.textContent = scenes.list[scenes.index].title;
+    ui.params.replaceChildren();
+    showError(String(error.message || error));
+  }
+  location.hash = name;
+  try { localStorage.setItem("chromatica.scene", name); } catch {}
+}
+
+// Живая правка: раз в секунду перечитываем файл текущей сцены.
+async function watchScene() {
+  const current = scenes.current;
+  if (current) {
+    try {
+      const source = await fetchScene(current.name);
+      if (source !== current.source && scenes.current === current) {
+        try {
+          buildScene(current.name, source);
+        } catch (error) {
+          current.source = source;  // не пересобираем ту же ошибку каждую секунду
+          showError(String(error.message || error));
+        }
+      }
+    } catch {}
+  }
+  setTimeout(watchScene, 1000);
+}
+
+async function init() {
+  const response = await fetch("/api/scenes");
+  scenes.list = await response.json();
+  let saved = location.hash.slice(1);
+  if (!saved) try { saved = localStorage.getItem("chromatica.scene") || ""; } catch {}
+  const index = Math.max(0, scenes.list.findIndex((s) => s.name === saved));
+  await loadScene(index);
+  watchScene();
+}
+
+// ---------- кадр ----------
+
+let lastTime = performance.now();
+let musicTime = 0;
+let frames = 0, fpsTime = lastTime, fps = 0, autoSync = 0;
+
+function frame(now) {
+  const elapsed = (now - lastTime) / 1000;
+  const dt = Math.min(0.1, elapsed);  // для анимации: без скачков после паузы
+  lastTime = now;
+  frames++;
+  if (now - fpsTime > 500) { fps = frames * 1000 / (now - fpsTime); frames = 0; fpsTime = now; }
+
+  resize();
+  smoothAudio(dt);
+  const v = audio.value;
+  musicTime += dt * (0.25 + 1.5 * v.level + 0.8 * v.kick);
+
+  gl.bindTexture(gl.TEXTURE_2D, spectrumTexture);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPECTRUM_BINS, 1, gl.RED, gl.FLOAT, audio.spectrum);
+  pushHistory(elapsed);  // история идёт по реальному времени, иначе при редких кадрах в ней дыры
+
+  const scene = scenes.current;
+  if (scene) {
+    for (const p of scene.params) if (p.auto && scene.auto[p.name]) scene.values[p.name] = autoValue(p);
+    if (now - autoSync > 100) { syncAutoControls(); autoSync = now; }
+  }
+
+  const [read, write] = targets.scene;
+  const uniforms = {
+    uResolution: [write.width, write.height],
+    uTime: now / 1000,
+    uMusicTime: musicTime,
+    uDelta: dt,
+    uBass: v.bass, uMid: v.mid, uHigh: v.high, uLevel: v.level,
+    uOnset: v.onset, uKick: v.kick,
+    uKickCount: audio.kickCount, uOnsetCount: audio.onsetCount,
+    uEnergy: v.energy, uPunch: v.punch, uDensity: v.density, uBrightness: v.brightness,
+    uHistoryHead: history.head,
+    uColors: palette.colors,
+    ...(scene?.values ?? {}),
+  };
+  const shared = { uSpectrum: spectrumTexture, uHistory: historyTexture, uPaletteLut: paletteTexture };
+
+  if (scene?.particles?.state) {
+    const particles = scene.particles;
+    const [stateRead, stateWrite] = particles.state;
+    use(particles.update, uniforms, { ...shared, uState: stateRead.texture, uPrev: read.texture, uParticles: blackTexture });
+    draw(stateWrite);
+    particles.state.reverse();
+
+    bindTarget(targets.particles);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    use(particles.draw, { ...uniforms, uPointSize: scene.meta.particle_size, uStateWidth: particles.width },
+      { ...shared, uState: particles.state[0].texture, uPrev: read.texture, uParticles: blackTexture });
+    gl.drawArrays(gl.POINTS, 0, particles.width * particles.width);
+    gl.disable(gl.BLEND);
+  }
+
+  if (scene?.program) {
+    const particleLayer = scene.particles ? targets.particles.texture : blackTexture;
+    use(scene.program, uniforms, { ...shared, uPrev: read.texture, uParticles: particleLayer, uState: blackTexture });
+    draw(write);
+    targets.scene.reverse();
+  }
+  const current = targets.scene[0];
+  const meta = scene?.meta ?? parseMeta("");
+
+  // Bloom: даунсемпл с порогом, затем апсемпл с накоплением в более крупный уровень.
+  let source = current;
+  targets.mips.forEach((mip, i) => {
+    use(post.down, { uTexel: [1 / source.width, 1 / source.height], uThreshold: i === 0 ? meta.threshold : -1 },
+      { uSrc: source.texture });
+    draw(mip);
+    source = mip;
+  });
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  for (let i = targets.mips.length - 2; i >= 0; i--) {
+    const smaller = targets.mips[i + 1];
+    use(post.up, { uTexel: [1 / smaller.width, 1 / smaller.height] }, { uSrc: smaller.texture });
+    draw(targets.mips[i]);
+  }
+  gl.disable(gl.BLEND);
+
+  use(post.composite, {
+    uResolution: [canvas.width, canvas.height],
+    uBloomStrength: meta.bloom,
+    uExposure: meta.exposure,
+    uKick: v.kick,
+    uTime: now / 1000,
+    uExact: scene?.values?.exact ?? 0,  // соглашение: параметр сцены `exact` — «Точные цвета»
+  }, { uScene: current.texture, uBloom: targets.mips[0].texture });
+  draw(null);
+
+  ui.stats.textContent = `${fps.toFixed(0)} fps · ${canvas.width}×${canvas.height}` +
+    (audio.connected ? "" : " · нет связи с ядром") + (floatTargets ? "" : " · без HDR");
+  requestAnimationFrame(frame);
+}
+
+// ---------- управление ----------
+
+let hudDisabled = false;  // H: подсказка не появляется, кроме как с ошибкой
+let idleTimer = 0;
+
+function showHud() {
+  document.body.classList.remove("idle");
+  ui.hud.classList.toggle("hidden", hudDisabled && ui.error.hidden);
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    // Не прячем подсказку из-под курсора и пока в ней что-то в фокусе (например, открыт выбор цвета).
+    if (ui.hud.matches(":hover") || ui.hud.contains(document.activeElement)) return showHud();
+    if (ui.error.hidden) ui.hud.classList.add("hidden");
+    document.body.classList.add("idle");
+  }, 2500);
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+}
+
+window.addEventListener("mousemove", showHud);
+window.addEventListener("keydown", (event) => {
+  if (event.target.closest?.("input, select, textarea")) return;  // стрелки двигают ползунок, а не сцену
+  // event.code — физическая клавиша, поэтому работает и на русской раскладке.
+  if (event.code === "ArrowRight") loadScene(scenes.index + 1);
+  else if (event.code === "ArrowLeft") loadScene(scenes.index - 1);
+  else if (event.code === "KeyF") toggleFullscreen();
+  else if (event.code === "KeyH") hudDisabled = !hudDisabled;
+  else if (event.code === "KeyP") location.href = "/";
+  else return;
+  showHud();
+});
+canvas.addEventListener("dblclick", toggleFullscreen);
+
+connect();
+showHud();
+resize();
+init().catch((error) => showError(String(error)));
+requestAnimationFrame(frame);

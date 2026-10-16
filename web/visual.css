@@ -1,0 +1,70 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #e6e8ee;
+  font: 13px/1.4 system-ui, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+
+canvas { display: block; width: 100vw; height: 100vh; }
+
+body.idle { cursor: none; }
+
+.hud {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  max-width: min(720px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(10, 11, 15, 0.72);
+  backdrop-filter: blur(8px);
+  transition: opacity 0.4s;
+}
+.hud.hidden { opacity: 0; pointer-events: none; }
+.hud .row { display: flex; gap: 12px; align-items: baseline; }
+.hud .title { font-size: 15px; font-weight: 600; }
+.hud .back {
+  padding: 2px 9px;
+  border: 1px solid #2c303a;
+  border-radius: 999px;
+  color: #c4c8d4;
+  font-size: 12px;
+  text-decoration: none;
+}
+.hud .back:hover { border-color: #8b7bff; color: #fff; }
+
+.palette-box { margin: 4px 0 8px; }
+.palette-box summary { cursor: pointer; color: #c4c8d4; font-size: 12px; user-select: none; }
+.palette-box[open] summary { margin-bottom: 8px; }
+.hud .muted { color: #8a90a0; font-size: 12px; }
+
+.params { display: grid; gap: 4px; margin: 8px 0; }
+.params:empty { display: none; }
+.param { display: grid; grid-template-columns: 150px minmax(120px, 260px) 40px 48px; align-items: center; gap: 10px; font-size: 12px; }
+.param .label { color: #c4c8d4; cursor: default; user-select: none; }
+.param input { accent-color: #8b7bff; }
+.param input:disabled { opacity: 0.6; }
+.param .value { color: #8a90a0; text-align: right; font-variant-numeric: tabular-nums; }
+.param .auto {
+  padding: 2px 0;
+  border: 1px solid #2c303a;
+  border-radius: 6px;
+  background: transparent;
+  color: #8a90a0;
+  font: inherit;
+  cursor: pointer;
+}
+.param .auto:hover { border-color: #8a90a0; }
+.param .auto.on { background: #8b7bff; border-color: #8b7bff; color: #fff; }
+
+.error {
+  margin: 8px 0 0;
+  max-height: 40vh;
+  overflow: auto;
+  color: #ff8a95;
+  font: 12px/1.45 Consolas, monospace;
+  white-space: pre-wrap;
+}

@@ -5,11 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chromatica</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/palette-ui.css">
 </head>
 <body>
   <header>
     <h1>Chromatica</h1>
     <div class="status">
+      <a href="/visual" class="chip link" title="Полноэкранная визуализация (средняя кнопка мыши — в новой вкладке)">Экран →</a>
       <span id="connection" class="chip off">нет связи</span>
       <span id="device" class="chip"></span>
       <span id="fps" class="chip"></span>
@@ -23,6 +25,11 @@
         <div id="effects" class="segmented"></div>
       </div>
       <div id="strips" class="strips"></div>
+    </section>
+
+    <section>
+      <h2>Палитра</h2>
+      <div id="palette"></div>
     </section>
 
     <section>

@@ -5,22 +5,24 @@ from __future__ import annotations
 import numpy as np
 
 from chromatica.analysis.features import Features
+from chromatica.palette import Palette
 
 
 class Effect:
     """Эффект рисует кадр ленты: массив [n_leds, 3] float32 в диапазоне [0, 1].
 
     Значения перцептивные (до гамма-коррекции): 0.5 должно выглядеть как
-    «половина яркости».
+    «половина яркости». Цвета берутся из общей палитры `palette.sample(t)`.
     """
 
     name = ""
     title = ""
+    background = False  # фоновый: без вспышек, в тишине тихо светится, а не гаснет
 
     def __init__(self, n_leds: int):
         self.n_leds = n_leds
 
-    def render(self, f: Features, dt: float) -> np.ndarray:
+    def render(self, f: Features, dt: float, palette: Palette) -> np.ndarray:
         raise NotImplementedError
 
 

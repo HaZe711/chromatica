@@ -46,6 +46,8 @@ h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); t
   white-space: nowrap;
 }
 .chip:empty { display: none; }
+.chip.link { color: var(--text); text-decoration: none; border-color: var(--accent); }
+.chip.link:hover { background: var(--accent); }
 .chip.on { color: var(--mid); border-color: color-mix(in srgb, var(--mid) 40%, transparent); }
 .chip.off { color: var(--bass); border-color: color-mix(in srgb, var(--bass) 40%, transparent); }
 
@@ -77,7 +79,7 @@ canvas.strip { height: 56px; transition: opacity 0.2s; }
 canvas.spectrum { height: 180px; }
 canvas.history { height: 200px; }
 
-.segmented { display: flex; gap: 4px; margin-bottom: 10px; }
+.segmented { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
 .segmented button {
   padding: 5px 12px;
   border: 1px solid var(--line);
@@ -88,6 +90,7 @@ canvas.history { height: 200px; }
   cursor: pointer;
 }
 .segmented button:hover { border-color: var(--muted); }
+.segmented .group { align-self: center; margin: 0 2px 0 10px; color: var(--muted); font-size: 12px; }
 .segmented button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 .meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin-top: 12px; }

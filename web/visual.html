@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chromatica — экран</title>
+  <link rel="stylesheet" href="/static/visual.css">
+  <link rel="stylesheet" href="/static/palette-ui.css">
+</head>
+<body>
+  <canvas id="screen"></canvas>
+  <div id="hud" class="hud">
+    <div class="row">
+      <a href="/" class="back" title="Вернуться на пульт (P)">← Пульт</a>
+      <span id="scene-title" class="title"></span>
+      <span id="stats" class="muted"></span>
+    </div>
+    <div id="params" class="params"></div>
+    <details id="palette-box" class="palette-box">
+      <summary>Палитра</summary>
+      <div id="palette"></div>
+    </details>
+    <div class="muted">← → сцена · F или двойной клик — полный экран · H — не показывать подсказку · P — пульт</div>
+    <pre id="error" class="error" hidden></pre>
+  </div>
+  <script type="module" src="/static/visual.js"></script>
+</body>
+</html>

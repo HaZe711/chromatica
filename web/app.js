@@ -1,3 +1,5 @@
+import { createPaletteUI } from "/static/palette-ui.js";
+
 const HISTORY_SECONDS = 6;
 const css = getComputedStyle(document.documentElement);
 const color = (name) => css.getPropertyValue(name).trim();
@@ -9,7 +11,9 @@ const COLORS = {
 const METERS = [
   ["bass", "бас"], ["mid", "середина"], ["high", "верха"],
   ["level", "громкость"], ["kick", "бочка"], ["onset", "онсет"],
+  ["energy", "энергия"], ["punch", "панч"], ["density", "плотность"], ["brightness", "яркость тембра"],
 ];
+COLORS.energy = COLORS.punch = COLORS.density = COLORS.brightness = color("--muted");
 
 const state = { hello: null, frame: null, strips: [], history: [], last: null };
 
@@ -41,6 +45,8 @@ function handle(message) {
     updateStrips(message.devices);
   } else if (message.type === "frame") {
     onFrame(message);
+  } else {
+    palette.handle(message);
   }
 }
 
@@ -123,19 +129,22 @@ function updateStrips(devices) {
 }
 
 function buildEffects(effects, current) {
-  const box = $("effects");
-  box.replaceChildren(...effects.map(({ name, title }) => {
-    const button = document.createElement("button");
-    button.textContent = title;
-    button.dataset.name = name;
-    button.onclick = () => send({ type: "set_effect", name });
-    return button;
-  }));
+  const button = ({ name, title }) => {
+    const el = element("button", { textContent: title });
+    el.dataset.name = name;
+    el.onclick = () => send({ type: "set_effect", name });
+    return el;
+  };
+  const background = effects.filter((e) => e.background);
+  $("effects").replaceChildren(
+    ...effects.filter((e) => !e.background).map(button),
+    ...(background.length ? [element("span", { className: "group", textContent: "фон" }), ...background.map(button)] : []),
+  );
   markEffect(current);
 }
 
 function markEffect(name) {
-  for (const button of $("effects").children) {
+  for (const button of $("effects").querySelectorAll("button")) {
     button.classList.toggle("active", button.dataset.name === name);
   }
 }
@@ -270,5 +279,6 @@ function tick() {
 }
 
 buildMeters();
+const palette = createPaletteUI($("palette"), (command) => send(command));
 connect();
 requestAnimationFrame(tick);

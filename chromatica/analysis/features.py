@@ -149,6 +149,11 @@ class Features:
     kick: float  # то же для ударов в басу (бочка)
     onset_count: int  # растущие счётчики: по ним эффект не пропустит удар между кадрами
     kick_count: int
+    # Медленные описатели характера музыки за последние ~10 секунд, все в [0, 1].
+    energy: float = 0.0  # общая интенсивность: удары, плотность, громкость
+    punch: float = 0.0  # как часто бьёт бочка
+    density: float = 0.0  # плотность событий (онсетов)
+    brightness: float = 0.0  # яркость тембра: 0 — гулкий бас, 1 — звонкие верха
 
     @classmethod
     def silent(cls, n_mels: int) -> Features:
@@ -166,6 +171,10 @@ class Features:
             "kick": round(self.kick, 3),
             "onset_count": self.onset_count,
             "kick_count": self.kick_count,
+            "energy": round(self.energy, 3),
+            "punch": round(self.punch, 3),
+            "density": round(self.density, 3),
+            "brightness": round(self.brightness, 3),
         }
 
 
@@ -214,6 +223,14 @@ class Analyzer:
         self._onset_count = 0
         self._kick_count = 0
 
+        # Медленные описатели: частоты событий в секунду и центроид спектра.
+        self._slow = ema_coef(6.0, dt)
+        self._kick_rate = 0.0
+        self._onset_rate = 0.0
+        self._loudness = 0.0
+        self._centroid = 0.5
+        self._mel_index = np.linspace(0.0, 1.0, n_mels, dtype=np.float32)
+
     def process(self, samples: np.ndarray) -> Features:
         """Обрабатывает один хоп моно-сэмплов float32 и возвращает новые признаки."""
         hop = self.hop
@@ -250,6 +267,19 @@ class Analyzer:
             self._kick_count += 1
             self._kick_env = max(self._kick_env, kick)
 
+        slow = self._slow
+        self._kick_rate += ((1.0 / self.dt if kick else 0.0) - self._kick_rate) * slow
+        self._onset_rate += ((1.0 / self.dt if onset else 0.0) - self._onset_rate) * slow
+        self._loudness += (float(level[0]) - self._loudness) * slow
+        weights = np.maximum(db - gate, 0.0)
+        if weights.sum() > 1.0:  # в тишине центроид не определён: держим прежний
+            centroid = float((weights * self._mel_index).sum() / weights.sum())
+            self._centroid += (centroid - self._centroid) * slow
+        punch = min(1.0, self._kick_rate / 2.0)  # 2 удара в секунду ≈ танцевальная музыка
+        density = min(1.0, self._onset_rate / 6.0)
+        energy = min(1.0, 0.5 * punch + 0.3 * density + 0.2 * self._loudness)
+        brightness = min(max((self._centroid - 0.3) / 0.35, 0.0), 1.0)
+
         return Features(
             time=self.time,
             spectrum=spectrum.copy(),
@@ -261,4 +291,8 @@ class Analyzer:
             kick=self._kick_env,
             onset_count=self._onset_count,
             kick_count=self._kick_count,
+            energy=energy,
+            punch=punch,
+            density=density,
+            brightness=brightness,
         )

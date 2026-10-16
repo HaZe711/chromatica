@@ -42,7 +42,7 @@ def test_device_brightness_and_release():
     ]
     engine = SimpleNamespace(features=Features.silent(64))
     renderer = Renderer(engine, devices, "energy", gamma=1.0)
-    devices[0].effect.render = lambda f, dt: np.ones((10, 3), np.float32)
+    devices[0].effect.render = lambda f, dt, palette: np.ones((10, 3), np.float32)
 
     renderer.start()
     time.sleep(0.3)

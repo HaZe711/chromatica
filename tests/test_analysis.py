@@ -92,3 +92,36 @@ def test_sine_lights_matching_band(freq):
     expected = 0 if freq < 150 else 1 if freq < 2000 else 2
     values = [bands.bass, bands.mid, bands.high]
     assert int(np.argmax(values)) == expected, values
+
+
+def test_demo_track_kicks_follow_tempo():
+    from chromatica.audio.demo import BPM, DemoSource
+
+    source = DemoSource(sample_rate=SR, block_size=HOP)
+    signal = np.concatenate([source.render(i, HOP) for i in range(0, SR * 8, HOP)])
+    _, kicks, _ = run(signal)
+    beat = 60.0 / BPM
+    intervals = np.diff(kicks)
+    # Блоки рендерятся по отдельности: на стыках не должно быть щелчков-«ударов».
+    assert len(kicks) >= int(8 / beat) - 2
+    assert np.all(np.abs(intervals - beat) < 0.03), intervals
+
+
+def test_mood_descriptors():
+    from chromatica.audio.demo import DemoSource
+
+    source = DemoSource(sample_rate=SR, block_size=HOP)
+    dance = np.concatenate([source.render(i, HOP) for i in range(0, SR * 11, HOP)])
+    frames, _, _ = run(dance)
+    groove = frames[-1]
+    assert groove.punch > 0.6 and groove.energy > 0.5, (groove.punch, groove.energy)
+
+    frames, _, _ = run(np.concatenate([dance, np.zeros(SR * 40, np.float32)]))
+    calm = frames[-1]
+    assert calm.punch < 0.05 and calm.density < 0.05 and calm.energy < 0.05
+
+    rng = np.random.default_rng(3)
+    t = np.arange(SR * 8) / SR
+    hiss = np.diff(rng.standard_normal(SR * 8 + 1)).astype(np.float32) * 0.1
+    rumble = (0.5 * np.sin(2 * np.pi * 60 * t)).astype(np.float32)
+    assert run(hiss)[0][-1].brightness > run(rumble)[0][-1].brightness + 0.4
