@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import threading
+from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -136,23 +137,49 @@ def palette_character(colors) -> tuple[float, float]:
     return warmth, float(chroma.mean())
 
 
-def music_character(f: Features) -> tuple[float, float]:
-    """Какой палитры просит музыка: (теплота, насыщенность 0..1).
-    Звонкий тембр — холоднее, гулкий — теплее; энергичная музыка — насыщеннее."""
-    return (0.5 - f.brightness) * 2.0, f.energy
+# Характер музыки — точка в четырёх измерениях, каждое 0..1.
+MOOD_KEYS = ("energy", "punch", "density", "brightness")
+MOOD_LABELS = ("энергия", "панч", "плотность", "яркость")
+MOOD_WEIGHTS = np.array([1.0, 1.0, 0.8, 0.9])
+
+# Музыкальные профили встроенных пресетов: под какую музыку палитра задумана.
+# Пресет может описывать несколько типов музыки, выбирается ближайший пример.
+#                          энергия панч плотн. яркость
+PROFILES: dict[str, list[tuple[float, float, float, float]]] = {
+    "Радуга":   [(0.60, 0.55, 0.55, 0.50)],                            # вечеринка, поп — универсальная
+    "Неон":     [(0.80, 0.90, 0.60, 0.60)],                            # электроника, танцевальная
+    "Закат":    [(0.45, 0.35, 0.40, 0.35)],                            # тёплый поп, соул, R&B
+    "Океан":    [(0.25, 0.10, 0.25, 0.70)],                            # чил, светлый эмбиент
+    "Лава":     [(0.85, 0.75, 0.55, 0.20), (0.75, 0.45, 0.85, 0.70)],  # тяжёлый бас; рок и металл
+    "Краски":   [(0.50, 0.30, 0.60, 0.50)],                            # инди, живая инструментальная
+    "Аврора":   [(0.20, 0.05, 0.15, 0.55)],                            # эмбиент, разреженное
+    "Синтвейв": [(0.65, 0.80, 0.40, 0.45)],                            # ровный бит, ретро
+    "Янтарь":   [(0.20, 0.05, 0.35, 0.30)],                            # акустика, тёплое и спокойное
+}
+
+MAX_EXAMPLES = 12  # примеров «подходит к этой музыке» на пресет
 
 
-def rank_presets(candidates: dict[str, list], f: Features) -> list[tuple[float, str]]:
-    """Пресеты по близости к характеру музыки, лучший первым: [(расстояние, имя)]."""
-    want_warmth, want_saturation = music_character(f)
-    characters = {name: palette_character(colors) for name, colors in candidates.items()}
-    chromas = [c for _, c in characters.values()]
-    low, high = min(chromas), max(chromas)
-    ranked = []
-    for name, (warmth, chroma) in characters.items():
-        saturation = (chroma - low) / (high - low) if high - low > 1e-6 else 0.5
-        distance = (warmth - want_warmth) ** 2 + 0.6 * (saturation - want_saturation) ** 2
-        ranked.append((distance, name))
+def mood_vector(f: Features) -> np.ndarray:
+    return np.array([getattr(f, key) for key in MOOD_KEYS], np.float64)
+
+
+def derived_profile(colors) -> list[tuple[float, ...]]:
+    """Профиль для своего пресета без примеров — догадка по цветам: тёплые
+    палитры к гулкой музыке, холодные к звонкой, насыщенные к энергичной."""
+    warmth, chroma = palette_character(colors)
+    energy = float(np.clip(chroma / 0.25, 0.0, 1.0))
+    return [(energy, energy, energy, float(np.clip(0.5 - warmth / 2, 0.0, 1.0)))]
+
+
+def mood_distance(a, b) -> float:
+    return float(np.sqrt((MOOD_WEIGHTS * (np.asarray(a) - np.asarray(b)) ** 2).sum()))
+
+
+def rank_presets(anchors: dict[str, list], mood) -> list[tuple[float, str]]:
+    """Пресеты по близости к музыке, лучший первым: [(расстояние, имя)].
+    anchors — примеры для каждого пресета: встроенный профиль и запомненные случаи."""
+    ranked = [(min(mood_distance(mood, a) for a in points), name) for name, points in anchors.items() if points]
     return sorted(ranked)
 
 
@@ -226,7 +253,10 @@ class PaletteManager:
     AUTO_SETTLE = {"track": 6.0, "section": 4.0}  # ждём, пока медленные описатели догонят смену
     AUTO_MARGIN = 0.05  # насколько новый пресет должен быть ближе к музыке, чтобы сменить
     AUTO_DRIFT_CHECK = 30.0  # постепенные изменения проверяем раз в столько секунд
-    AUTO_DRIFT_MARGIN = 0.15
+    AUTO_DRIFT_MARGIN = 0.12
+    LEARN_WINDOW = 15.0  # «подходит к этой музыке» — среднее за столько секунд звучания
+    LEARN_MIN = 5.0  # меньше этого звука — пример не запоминаем
+    MOOD_SAMPLE = 0.5  # как часто записываем характер музыки, секунд
     REASONS = {
         "start": "по текущей музыке",
         "track": "новый трек",
@@ -263,6 +293,17 @@ class PaletteManager:
         self._auto_drift_timer = 0.0
         self._auto_needs_pick = self.mode == AUTO
         self._detector = ChangeDetector()
+
+        examples = saved.get("examples", {})
+        self.examples: dict[str, list[list[float]]] = {
+            name: [list(map(float, e)) for e in points if _valid([e[:3]], 1) and len(e) == len(MOOD_KEYS)][-MAX_EXAMPLES:]
+            for name, points in (examples.items() if isinstance(examples, dict) else [])
+            if isinstance(points, list) and self._exists(name)
+        }
+        self.mood = np.zeros(len(MOOD_KEYS))
+        self._mood_history: deque[np.ndarray] = deque(maxlen=int(self.LEARN_WINDOW / self.MOOD_SAMPLE))
+        self._mood_timer = 0.0
+        self._publish_timer = 0.0
         self._live_lab = to_oklab(self.base_colors())
 
     # ----- чтение -----
@@ -276,7 +317,18 @@ class PaletteManager:
 
     def update(self, f: Features, dt: float) -> Palette:
         """Шаг плавного перехода к целевой палитре; вызывается каждый кадр."""
+        self.mood = mood_vector(f)
+        self._mood_timer += dt
+        if self._mood_timer >= self.MOOD_SAMPLE:
+            self._mood_timer = 0.0
+            if f.level > 0.05:  # тишина в пример не входит
+                with self._lock:
+                    self._mood_history.append(self.mood.copy())
         switched = self._auto_step(f, dt)
+        self._publish_timer += dt
+        if self._publish_timer >= 1.0:
+            self._publish_timer = 0.0
+            switched = True  # раз в секунду обновляем на пульте характер музыки и «почему выбрано»
         with self._lock:
             target = self.base_colors()
             if self.adaptive:
@@ -300,6 +352,14 @@ class PaletteManager:
                 "auto_current": self.auto_current,
                 "auto_candidates": list(self.auto_candidates),
                 "auto_reason": self.auto_reason,
+                "mood": [round(float(x), 2) for x in self.mood],
+                "mood_labels": list(MOOD_LABELS),
+                "ranking": [
+                    [name, round(distance, 2)]
+                    for distance, name in rank_presets(self._anchors(self.auto_candidates), self.mood)[:3]
+                ],
+                "examples": {name: len(points) for name, points in self.examples.items() if points},
+                "current": self._current_name(),
                 "presets": [{"name": name, "builtin": True} for name in PRESETS]
                 + [{"name": name, "builtin": False} for name in self.user_presets],
             }
@@ -312,6 +372,7 @@ class PaletteManager:
             "modified": self.modified,
             "adaptive": self.adaptive,
             "auto_candidates": list(self.auto_candidates),
+            "examples": self.examples,
             "user_presets": self.user_presets,
         }
 
@@ -367,6 +428,7 @@ class PaletteManager:
             if name not in self.user_presets:
                 return
             del self.user_presets[name]
+            self.examples.pop(name, None)
             if name in self.auto_candidates:
                 self.auto_candidates.remove(name)
                 if not self.auto_candidates:
@@ -393,6 +455,26 @@ class PaletteManager:
             self.auto_candidates = names
             if self.auto_current not in names:
                 self._auto_needs_pick = True
+        self._changed()
+
+    def learn(self) -> tuple[bool, str]:
+        """«Эта палитра подходит к этой музыке»: запоминает характер последних
+        секунд звучания как пример для текущей палитры."""
+        with self._lock:
+            history = list(self._mood_history)
+            name = self._current_name()
+            if len(history) * self.MOOD_SAMPLE < self.LEARN_MIN:
+                return False, "Мало звука: дайте музыке поиграть хотя бы 5 секунд"
+            example = [round(float(x), 3) for x in np.mean(history, axis=0)]
+            points = self.examples.setdefault(name, [])
+            points.append(example)
+            del points[:-MAX_EXAMPLES]
+        self._changed()
+        return True, f"Запомнил: «{name}» подходит к такой музыке (примеров: {len(points)})"
+
+    def forget(self, name: str) -> None:
+        with self._lock:
+            self.examples.pop(name, None)
         self._changed()
 
     def set_scene_palette(self, name: str) -> None:
@@ -435,8 +517,7 @@ class PaletteManager:
             return False
 
     def _auto_switch(self, f: Features, reason: str, margin: float, force: bool = False) -> bool:
-        candidates = {name: self._preset_colors(name) for name in self.auto_candidates}
-        ranked = rank_presets(candidates, f)
+        ranked = rank_presets(self._anchors(self.auto_candidates), mood_vector(f))
         best_distance, best = ranked[0]
         if not force:
             if best == self.auto_current:
@@ -451,6 +532,22 @@ class PaletteManager:
         return True
 
     # ----- внутреннее -----
+
+    def _anchors(self, names) -> dict[str, list]:
+        """Примеры для каждого пресета: встроенный профиль (или догадка по цветам)
+        плюс запомненные «подходит к этой музыке»."""
+        result = {}
+        for name in names:
+            base = PROFILES.get(name) or derived_profile(self._preset_colors(name))
+            result[name] = list(base) + self.examples.get(name, [])
+        return result
+
+    def _current_name(self) -> str:
+        if self.mode == SCENE:
+            return self.scene_palette
+        if self.mode == AUTO:
+            return self.auto_current
+        return self.preset
 
     def _exists(self, name: str) -> bool:
         return name in PRESETS or name in self.user_presets

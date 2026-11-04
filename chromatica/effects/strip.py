@@ -289,7 +289,7 @@ class Embers(Effect):
         self._heat += (f.level - self._heat) * (1.0 - np.exp(-dt / 3.0))
         # Сумма трёх медленных синусоид со случайными частотами — непериодичное тление.
         waves = np.sin(self._phases + 2 * np.pi * self._speeds * self._time).mean(axis=0)
-        glow = np.clip(0.55 + 0.45 * waves, 0.0, 1.0) ** 2
+        glow = 0.15 + 0.85 * np.clip(0.55 + 0.45 * waves, 0.0, 1.0) ** 2  # уголь не гаснет в ноль
         color = palette.sample(self._hue + 0.08 * glow)
         value = BACKGROUND_MAX * glow * (0.3 + 0.7 * self._heat)
         return (color * value[:, None]).astype(np.float32)

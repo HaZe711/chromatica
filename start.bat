@@ -6,7 +6,7 @@ rem ===== Settings =====
 rem WLED strip addresses separated by spaces, e.g.: set WLED=192.168.0.50 192.168.0.51
 rem LED count is read from WLED. Append @FPS to override frame rate, e.g. 192.168.0.101@20
 rem Leave empty for browser preview only.
-set WLED=192.168.0.101 192.168.0.102 192.168.0.103
+set WLED= 192.168.0.100 192.168.0.101 192.168.0.102 192.168.0.103
 rem EFFECT is only the default for strips without saved settings (settings.json).
 set EFFECT=scroll
 set BRIGHTNESS=1.0

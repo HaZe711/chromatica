@@ -125,3 +125,14 @@ def test_mood_descriptors():
     hiss = np.diff(rng.standard_normal(SR * 8 + 1)).astype(np.float32) * 0.1
     rumble = (0.5 * np.sin(2 * np.pi * 60 * t)).astype(np.float32)
     assert run(hiss)[0][-1].brightness > run(rumble)[0][-1].brightness + 0.4
+
+
+def test_brightness_is_mid_range_on_music_like_spectrum():
+    # Шум со спадом ~6 дБ/октаву (как «коричневый») — между гулким и звонким;
+    # прежняя формула на таком спектре прилипала к нулю.
+    rng = np.random.default_rng(4)
+    brown = np.cumsum(rng.standard_normal(SR * 10))
+    brown = brown - np.convolve(brown, np.ones(4800) / 4800, mode="same")  # убираем дрейф
+    brown = (brown / np.abs(brown).max() * 0.5).astype(np.float32)
+    brightness = run(brown)[0][-1].brightness
+    assert 0.15 < brightness < 0.75, brightness

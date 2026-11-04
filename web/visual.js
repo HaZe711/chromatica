@@ -34,6 +34,7 @@ uniform sampler2D uState;       // состояние частиц (для updat
 uniform vec2 uResolution;
 uniform float uTime;            // секунды
 uniform float uMusicTime;       // «музыкальное время»: идёт быстрее, когда громче
+uniform float uSceneTime;       // музыкальное время, накопленное со скоростью параметра speed
 uniform float uDelta;
 uniform float uBass, uMid, uHigh, uLevel;
 uniform float uOnset, uKick;    // огибающие ударов: 1 в момент удара, затем затухают
@@ -583,7 +584,9 @@ function buildScene(name, source) {
     return [p.name, Number.isFinite(v) ? Math.min(Math.max(v, p.min), p.max) : p.value];
   }));
   const auto = Object.fromEntries(params.filter((p) => p.auto).map((p) => [p.name, !!saved.auto?.[p.name]]));
-  scenes.current = { name, source, meta, program: compiled, particles, params, values, auto };
+  // Время сцены переживает правку файла, иначе картинка прыгнет при каждом сохранении.
+  const time = previous?.name === name ? previous.time : musicTime;
+  scenes.current = { name, source, meta, program: compiled, particles, params, values, auto, time };
   ui.title.textContent = meta.title || name;
   const signature = JSON.stringify(params);
   if (previous?.name !== name || previous?.paramsSignature !== signature) buildParamControls(scenes.current);
@@ -658,7 +661,7 @@ async function loadScene(index) {
     clearScene();
   } catch (error) {
     destroyScene(scenes.current);
-    scenes.current = { name, source: null, meta: parseMeta(""), program: null, particles: null, params: [], values: {}, auto: {} };
+    scenes.current = { name, source: null, meta: parseMeta(""), program: null, particles: null, params: [], values: {}, auto: {}, time: musicTime };
     ui.title.textContent = scenes.list[scenes.index].title;
     ui.params.replaceChildren();
     showError(String(error.message || error));
@@ -712,7 +715,8 @@ function frame(now) {
   resize();
   smoothAudio(dt);
   const v = audio.value;
-  musicTime += dt * (0.25 + 1.5 * v.level + 0.8 * v.kick);
+  const musicStep = dt * (0.25 + 1.5 * v.level + 0.8 * v.kick);
+  musicTime += musicStep;
 
   gl.bindTexture(gl.TEXTURE_2D, spectrumTexture);
   gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPECTRUM_BINS, 1, gl.RED, gl.FLOAT, audio.spectrum);
@@ -722,6 +726,8 @@ function frame(now) {
   if (scene) {
     for (const p of scene.params) if (p.auto && scene.auto[p.name]) scene.values[p.name] = autoValue(p);
     if (now - autoSync > 100) { syncAutoControls(); autoSync = now; }
+    // Скорость меняет темп, а не фазу: `uMusicTime * speed` прыгал бы при каждом её изменении.
+    scene.time += musicStep * (scene.values.speed ?? 1);
   }
 
   const [read, write] = targets.scene;
@@ -729,6 +735,7 @@ function frame(now) {
     uResolution: [write.width, write.height],
     uTime: now / 1000,
     uMusicTime: musicTime,
+    uSceneTime: scene?.time ?? musicTime,
     uDelta: dt,
     uBass: v.bass, uMid: v.mid, uHigh: v.high, uLevel: v.level,
     uOnset: v.onset, uKick: v.kick,

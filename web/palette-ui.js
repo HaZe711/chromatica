@@ -22,7 +22,10 @@ const MARKUP = `
     <div class="pal-auto-head">Участвуют в автовыборе — кликом можно убрать или вернуть:</div>
     <div class="pal-candidates"></div>
   </div>
+  <div class="pal-why"></div>
   <div class="pal-actions">
+    <button class="pal-learn" title="Запомнить характер последних ~15 секунд музыки как пример для текущей палитры — автовыбор будет брать её на похожей музыке">Подходит к этой музыке</button>
+    <button class="pal-forget"></button>
     <button class="pal-save">Сохранить как пресет…</button>
     <button class="pal-reset">Вернуть к исходному</button>
     <button class="pal-delete">Удалить пресет</button>
@@ -36,6 +39,13 @@ export function createPaletteUI(root, send) {
   const canvas = $(".pal-live");
   let state = null;
   let lut = null;
+  let noteTimer = 0;
+
+  function flash(text, isError) {
+    note(text, isError);
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { noteTimer = 0; if (state) setState(state); }, 5000);
+  }
 
   function note(text, isError = false) {
     const el = $(".pal-note");
@@ -64,17 +74,25 @@ export function createPaletteUI(root, send) {
     state = p;
     const select = $(".pal-preset");
     const option = (value, text) => Object.assign(document.createElement("option"), { value, textContent: text });
-    select.replaceChildren(
-      option(SCENE, `Как у сцены (${p.scene_palette})`),
-      option(AUTO, `Автовыбор (сейчас: ${p.auto_current})`),
-      ...p.presets.map((preset) => option(preset.name, preset.builtin ? preset.name : `★ ${preset.name}`)),
-    );
-    select.value = p.mode === SCENE || p.mode === AUTO ? p.mode : p.preset;
+    // Перестраиваем только при изменениях: состояние приходит раз в секунду,
+    // и пересборка закрывала бы открытый список.
+    const selectKey = JSON.stringify([p.scene_palette, p.auto_current, p.presets]);
+    if (select.dataset.key !== selectKey) {
+      select.dataset.key = selectKey;
+      select.replaceChildren(
+        option(SCENE, `Как у сцены (${p.scene_palette})`),
+        option(AUTO, `Автовыбор (сейчас: ${p.auto_current})`),
+        ...p.presets.map((preset) => option(preset.name, preset.builtin ? preset.name : `★ ${preset.name}`)),
+      );
+    }
+    if (document.activeElement !== select) select.value = p.mode === SCENE || p.mode === AUTO ? p.mode : p.preset;
 
     // Автовыбор: пресеты-участники кнопками-переключателями.
     const auto = p.mode === AUTO;
     $(".pal-auto").hidden = !auto;
-    if (auto) {
+    const chipsKey = JSON.stringify([p.auto_candidates, p.auto_current, p.presets]);
+    if (auto && $(".pal-candidates").dataset.key !== chipsKey) {
+      $(".pal-candidates").dataset.key = chipsKey;
       const chosen = new Set(p.auto_candidates);
       $(".pal-candidates").replaceChildren(...p.presets.map(({ name, builtin }) => {
         const chip = Object.assign(document.createElement("button"), {
@@ -107,6 +125,17 @@ export function createPaletteUI(root, send) {
     const userPreset = p.mode !== SCENE && p.presets.some((x) => x.name === p.preset && !x.builtin);
     $(".pal-reset").disabled = !p.modified;
     $(".pal-delete").disabled = !userPreset;
+    // Почему выбрано: где сейчас музыка и какие пресеты к ней ближе всего.
+    const mood = p.mood.map((v, i) => `${p.mood_labels[i]} ${v.toFixed(2)}`).join(" · ");
+    const ranking = p.ranking.map(([name, d]) => `${name} ${d.toFixed(2)}`).join(" · ");
+    $(".pal-why").textContent = auto ? `Музыка: ${mood}  →  ближе всего: ${ranking}` : `Музыка: ${mood}`;
+
+    const examples = p.examples[p.current] || 0;
+    $(".pal-learn").textContent = `«${p.current}» подходит к этой музыке`;
+    $(".pal-forget").textContent = `Забыть примеры (${examples})`;
+    $(".pal-forget").hidden = !examples;
+
+    if (noteTimer) return;  // свежий ответ на «подходит» показываем несколько секунд
     if (p.modified) note(`«${p.preset}» изменён — можно сохранить как свой пресет или вернуть к исходному`);
     else if (auto && p.auto_reason) note(`Автовыбор: «${p.auto_current}» — ${p.auto_reason}`);
     else note("");
@@ -120,6 +149,10 @@ export function createPaletteUI(root, send) {
   $(".pal-preset").onchange = (event) => send({ type: "palette_select", name: event.target.value });
   $(".pal-adaptive").onchange = (event) => send({ type: "palette_adaptive", enabled: event.target.checked });
   $(".pal-reset").onclick = () => send({ type: "palette_reset" });
+  $(".pal-learn").onclick = () => send({ type: "palette_learn" });
+  $(".pal-forget").onclick = () => {
+    if (state && confirm(`Забыть все примеры для «${state.current}»?`)) send({ type: "palette_forget", name: state.current });
+  };
   $(".pal-delete").onclick = () => {
     if (state && confirm(`Удалить пресет «${state.preset}»?`)) send({ type: "palette_delete", name: state.preset });
   };
@@ -135,7 +168,8 @@ export function createPaletteUI(root, send) {
   function handle(message) {
     if (message.type === "palette") setLut(message.lut);
     else if (message.type === "palette_state") setState(message);
-    else if (message.type === "palette_error") note(message.message, true);
+    else if (message.type === "palette_error") flash(message.message, true);
+    else if (message.type === "palette_note") flash(message.message, false);
     else return false;
     return true;
   }

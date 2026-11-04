@@ -35,7 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fps", type=float, default=60.0, help="частота отрисовки и превью")
     parser.add_argument("--brightness", type=float, default=1.0, help="0..1")
     parser.add_argument("--gamma", type=float, default=2.2, help="гамма-коррекция для ленты")
-    parser.add_argument("--port", type=int, default=8765, help="порт веб-интерфейса")
+    parser.add_argument("--port", type=int, default=8762, help="порт веб-интерфейса")
     parser.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     parser.add_argument("--silent", action="store_true", help="без захвата звука (проверка интерфейса)")
     parser.add_argument("--demo", action="store_true", help="встроенный синтетический трек вместо системного звука")
@@ -94,8 +94,8 @@ def main() -> None:
         brightness=args.brightness,
         gamma=args.gamma,
         palettes=palettes,
-        on_frame=lambda features, previews, fps: hub.publish(frame_message(features, previews, fps)),
-        on_palette=lambda palette: hub.publish(palette_message(palette)),
+        on_frame=lambda features, previews, fps: hub.publish(frame_message(features, previews, fps), slot="frame"),
+        on_palette=lambda palette: hub.publish(palette_message(palette), slot="palette"),
     )
     info = {"device": source.device_name, "sample_rate": source.sample_rate}
     app = create_app(renderer, hub, settings, info)

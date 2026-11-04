@@ -127,7 +127,7 @@ def test_transition_is_gradual():
 
 # ---------- автовыбор ----------
 
-from chromatica.palette import AUTO, ChangeDetector, palette_character, rank_presets  # noqa: E402
+from chromatica.palette import AUTO, PROFILES, ChangeDetector, palette_character, rank_presets  # noqa: E402
 
 
 def test_preset_character():
@@ -136,11 +136,39 @@ def test_preset_character():
     assert lava > 0.6 and ocean < -0.4
 
 
-def test_ranking_follows_music():
-    warm_and_loud = mood(brightness=0.05, energy=0.9)
-    cool_and_calm = mood(brightness=0.95, energy=0.2)
-    assert rank_presets(PRESETS, warm_and_loud)[0][1] in {"Лава", "Закат", "Янтарь"}
-    assert rank_presets(PRESETS, cool_and_calm)[0][1] in {"Океан", "Аврора"}
+def music(energy, punch, density, brightness):
+    return np.array([energy, punch, density, brightness])
+
+
+ELECTRONIC = music(0.85, 0.95, 0.6, 0.6)
+ACOUSTIC = music(0.2, 0.05, 0.3, 0.3)
+ROCK = music(0.75, 0.45, 0.85, 0.75)
+AMBIENT = music(0.15, 0.0, 0.1, 0.6)
+
+
+def best(mood_point, examples=None):
+    anchors = {name: list(points) for name, points in PROFILES.items()}
+    for name, extra in (examples or {}).items():
+        anchors[name] += extra
+    return rank_presets(anchors, mood_point)[0][1]
+
+
+def test_profiles_match_music_types():
+    assert best(ELECTRONIC) == "Неон"
+    assert best(ACOUSTIC) == "Янтарь"
+    assert best(ROCK) not in {"Аврора", "Океан"}
+    assert best(AMBIENT) in {"Аврора", "Океан"}
+
+
+def test_every_builtin_preset_is_reachable():
+    # У каждого пресета есть музыка, на которой он побеждает: его же профиль.
+    for name, points in PROFILES.items():
+        assert best(np.array(points[0])) == name, name
+
+
+def test_example_overrides_builtin_profile():
+    assert best(ROCK) != "Аврора"
+    assert best(ROCK, {"Аврора": [list(ROCK)]}) == "Аврора"
 
 
 def frame(level=0.0, bass=0.0, mid=0.0, high=0.0, **slow) -> Features:
@@ -172,13 +200,13 @@ def test_auto_mode_picks_switches_and_does_not_flicker():
     changes = []
     manager = PaletteManager(on_change=changes.append)
     manager.select(AUTO)
-    warm = frame(level=0.6, bass=0.9, mid=0.4, high=0.1, brightness=0.05, energy=0.9)
-    cool = frame(level=0.6, bass=0.1, mid=0.4, high=0.9, brightness=0.95, energy=0.2)
+    warm = frame(level=0.6, bass=0.9, mid=0.4, high=0.1, energy=0.85, punch=0.95, density=0.6, brightness=0.6)
+    cool = frame(level=0.6, bass=0.1, mid=0.4, high=0.9, energy=0.15, punch=0.0, density=0.1, brightness=0.6)
 
     for _ in range(30):
         manager.update(warm, 1 / 30)
     first = manager.auto_current
-    assert first in {"Лава", "Закат", "Янтарь"}
+    assert first == "Неон"
     assert np.allclose(manager.base_colors(), PRESETS[first])
 
     # Характер сменился сразу после выбора: раньше минимального времени палитра не меняется.
@@ -202,8 +230,42 @@ def test_candidates_limit_auto_choice_and_persist():
     manager.set_candidates(["Неон", "Синтвейв", "нет такого"])
     assert manager.auto_candidates == ["Неон", "Синтвейв"]
     manager.select(AUTO)
-    manager.update(frame(level=0.6, brightness=0.05, energy=0.9), 1 / 30)
+    manager.update(frame(level=0.6, energy=0.85, punch=0.9, density=0.6, brightness=0.6), 1 / 30)
     assert manager.auto_current in {"Неон", "Синтвейв"}
     manager.set_candidates([])  # пустой список игнорируется
     restored = PaletteManager(manager.to_settings())
     assert restored.mode == AUTO and restored.auto_candidates == ["Неон", "Синтвейв"]
+
+
+def test_learn_from_current_music():
+    manager = PaletteManager()
+    manager.select("Аврора")
+    rock = frame(level=0.8, energy=0.75, punch=0.45, density=0.85, brightness=0.75)
+    for _ in range(3 * 30):
+        manager.update(rock, 1 / 30)
+    ok, message = manager.learn()
+    assert not ok and "Мало звука" in message  # 3 секунды — маловато
+
+    for _ in range(12 * 30):
+        manager.update(rock, 1 / 30)
+    ok, message = manager.learn()
+    assert ok and manager.examples["Аврора"] == [[0.75, 0.45, 0.85, 0.75]]
+
+    # Теперь на такой музыке автовыбор берёт «Аврору».
+    manager.select(AUTO)
+    manager.update(rock, 1 / 30)
+    assert manager.auto_current == "Аврора"
+    assert manager.state()["ranking"][0][0] == "Аврора"
+
+    # Примеры сохраняются и забываются.
+    restored = PaletteManager(manager.to_settings())
+    assert restored.examples == manager.examples
+    restored.forget("Аврора")
+    assert "Аврора" not in restored.examples
+
+
+def test_silence_is_not_learned():
+    manager = PaletteManager()
+    for _ in range(20 * 30):
+        manager.update(frame(level=0.0, energy=0.3), 1 / 30)
+    assert not manager.learn()[0]

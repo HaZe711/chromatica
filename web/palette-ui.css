@@ -52,3 +52,7 @@
 .palette-ui .pal-chip { padding: 3px 9px; border-radius: 999px; font-size: 12px; color: #8a90a0; }
 .palette-ui .pal-chip.on { color: #e6e8ee; border-color: #8b7bff; }
 .palette-ui .pal-chip.current { background: #8b7bff; color: #fff; }
+
+.palette-ui .pal-why { font-size: 12px; color: #8a90a0; font-variant-numeric: tabular-nums; }
+.palette-ui .pal-learn { border-color: #8b7bff; }
+.palette-ui button[hidden] { display: none; }

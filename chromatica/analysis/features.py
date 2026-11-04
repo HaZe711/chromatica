@@ -16,6 +16,12 @@ import numpy as np
 BASS_MAX_HZ = 150.0
 MID_MAX_HZ = 2000.0
 SILENCE_DB = -120.0
+SILENCE_POWER = 1e-8
+
+# Яркость тембра — баланс энергии выше 2 кГц и ниже 600 Гц, в дБ. На реальной
+# музыке он лежит примерно от -29 (гулкий бас) до -3 (звонкие верха).
+TILT_DARK_DB = -25.0
+TILT_BRIGHT_DB = -5.0
 
 
 def hz_to_mel(f):
@@ -223,13 +229,15 @@ class Analyzer:
         self._onset_count = 0
         self._kick_count = 0
 
-        # Медленные описатели: частоты событий в секунду и центроид спектра.
+        # Медленные описатели: частоты событий в секунду и баланс верхов и низов.
         self._slow = ema_coef(6.0, dt)
         self._kick_rate = 0.0
         self._onset_rate = 0.0
         self._loudness = 0.0
-        self._centroid = 0.5
-        self._mel_index = np.linspace(0.0, 1.0, n_mels, dtype=np.float32)
+        freqs = np.fft.rfftfreq(n_fft, 1.0 / sample_rate)
+        self._low_bins = (freqs >= 30.0) & (freqs < 600.0)
+        self._high_bins = (freqs >= 2000.0) & (freqs < 16000.0)
+        self._tilt_db = TILT_DARK_DB + 0.5 * (TILT_BRIGHT_DB - TILT_DARK_DB)
 
     def process(self, samples: np.ndarray) -> Features:
         """Обрабатывает один хоп моно-сэмплов float32 и возвращает новые признаки."""
@@ -271,14 +279,15 @@ class Analyzer:
         self._kick_rate += ((1.0 / self.dt if kick else 0.0) - self._kick_rate) * slow
         self._onset_rate += ((1.0 / self.dt if onset else 0.0) - self._onset_rate) * slow
         self._loudness += (float(level[0]) - self._loudness) * slow
-        weights = np.maximum(db - gate, 0.0)
-        if weights.sum() > 1.0:  # в тишине центроид не определён: держим прежний
-            centroid = float((weights * self._mel_index).sum() / weights.sum())
-            self._centroid += (centroid - self._centroid) * slow
+        low, high = float(power[self._low_bins].sum()), float(power[self._high_bins].sum())
+        if low + high > SILENCE_POWER:  # в тишине баланс не определён: держим прежний
+            tilt = 10.0 * np.log10((high + 1e-12) / (low + 1e-12))
+            self._tilt_db += (tilt - self._tilt_db) * slow
+        # Шкалы откалиброваны по реальной музыке: онсетов обычно 0–3 в секунду.
         punch = min(1.0, self._kick_rate / 2.0)  # 2 удара в секунду ≈ танцевальная музыка
-        density = min(1.0, self._onset_rate / 6.0)
-        energy = min(1.0, 0.5 * punch + 0.3 * density + 0.2 * self._loudness)
-        brightness = min(max((self._centroid - 0.3) / 0.35, 0.0), 1.0)
+        density = min(1.0, self._onset_rate / 3.0)
+        energy = min(1.0, 0.45 * punch + 0.35 * density + 0.2 * self._loudness)
+        brightness = min(max((self._tilt_db - TILT_DARK_DB) / (TILT_BRIGHT_DB - TILT_DARK_DB), 0.0), 1.0)
 
         return Features(
             time=self.time,

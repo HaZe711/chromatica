@@ -39,7 +39,7 @@ float surface(vec2 p, vec2 warp) {
 
 vec3 render(vec2 uv) {
     vec2 p = aspectPos(uv) * 1.3;
-    float t = uMusicTime * 0.08 * speed;
+    float t = uSceneTime * 0.08;
 
     vec2 w1 = vec2(fbm(p + vec2(0.0, t)), fbm(p + vec2(5.2, 1.3) - t));
     vec2 w2 = vec2(fbm(p + 3.0 * w1 + vec2(1.7, 9.2) + 0.5 * t),
