@@ -150,6 +150,37 @@ function sceneThumbSvg(name, rawColors) {
     }).join("");
     return wrap("", bars);
   }
+  if (name === "harp") {
+    const lines = [18, 30, 42, 54, 66, 78].map((y, i) => {
+      const amp = (i % 2 ? 1 : -1) * (4 + (i % 3) * 2);
+      return `<path d="M8 ${y} Q48 ${y + amp} 80 ${y} T152 ${y}" fill="none" stroke="${c(i, 0.65)}" stroke-width="${(1.7 - i * 0.14).toFixed(1)}"/>`;
+    }).join("");
+    return wrap(
+      `<linearGradient id="${uid}hp" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${c(4)}" stop-opacity="0.15"/><stop offset="60%" stop-color="${c(2)}"/><stop offset="100%" stop-color="#fff"/></linearGradient>`,
+      `${lines}
+       <path d="M10 62 C34 58 46 32 72 42 C92 50 104 28 122 38" fill="none" stroke="url(#${uid}hp)" stroke-width="5.5" opacity="0.35" stroke-linecap="round"/>
+       <path d="M10 62 C34 58 46 32 72 42 C92 50 104 28 122 38" fill="none" stroke="url(#${uid}hp)" stroke-width="2.4" stroke-linecap="round"/>
+       <circle cx="122" cy="38" r="4.2" fill="#fff"/><circle cx="122" cy="38" r="9" fill="${c(0, 0.45)}"/>`,
+    );
+  }
+  if (name === "strings") {
+    const lines = [20, 32, 44, 56, 68, 80].map((y, i) => {
+      const amp = (i % 2 ? 1 : -1) * (6 + (i % 3) * 3);
+      return `<path d="M12 ${y} Q55 ${y + amp} 80 ${y} T148 ${y}" fill="none" stroke="${c(i)}" stroke-width="${(2.2 - i * 0.2).toFixed(1)}" opacity="0.9"/>`;
+    }).join("");
+    return wrap("", lines);
+  }
+  if (name === "ether") {
+    return wrap(
+      `<radialGradient id="${uid}e1"><stop offset="0%" stop-color="${c(3, 0.85)}"/><stop offset="65%" stop-color="${c(1, 0.35)}"/><stop offset="100%" stop-color="${c(0, 0)}"/></radialGradient>
+       <linearGradient id="${uid}e2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c(2)}"/><stop offset="50%" stop-color="${c(3)}"/><stop offset="100%" stop-color="${c(4)}"/></linearGradient>`,
+      `<ellipse cx="80" cy="50" rx="58" ry="38" fill="url(#${uid}e1)" opacity="0.65"/>
+       <path d="M22 52 C42 20 68 82 96 42 C114 18 130 34 142 50" fill="none" stroke="${c(2, 0.55)}" stroke-width="6" stroke-linecap="round"/>
+       <path d="M28 62 C54 34 74 74 110 38 C126 24 136 40 144 48" fill="none" stroke="${c(4, 0.45)}" stroke-width="3.5" stroke-linecap="round"/>
+       <circle cx="80" cy="50" r="22" fill="none" stroke="url(#${uid}e2)" stroke-width="2.6" opacity="0.95"/>
+       <circle cx="104" cy="38" r="4" fill="#fff" opacity="0.9"/><circle cx="54" cy="60" r="3" fill="${c(3)}" opacity="0.85"/>`,
+    );
+  }
   if (name === "image") {
     return wrap(
       `<linearGradient id="${uid}im" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c(0, 0.7)}"/><stop offset="55%" stop-color="${c(2, 0.65)}"/><stop offset="100%" stop-color="${c(4, 0.8)}"/></linearGradient>`,

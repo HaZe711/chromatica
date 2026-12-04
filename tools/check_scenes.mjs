@@ -140,7 +140,8 @@ try {
       await imageAPI('POST', await prepareImage(new File([blob],n?'portrait.png':'landscape.png',{type:'image/png'})));
     }
   })()`);
-  const only = process.env.SCENE ? catalog.filter(s => s.name === process.env.SCENE)
+  const wanted = process.env.SCENE ? new Set(process.env.SCENE.split(',').map(s => s.trim())) : null;
+  const only = wanted ? catalog.filter(s => wanted.has(s.name))
     : process.env.IMAGE_ONLY ? catalog.filter(s => s.name === 'image') : catalog;
   for (const scene of only) {
     for (const level of [0, 0.65]) {
@@ -169,7 +170,7 @@ try {
     }
     console.log(`${scene.name}: OK`);
   }
-  if (!process.env.SCENE || process.env.SCENE === 'image') {
+  if (!wanted || wanted.has('image')) {
     const pictureScene=catalog.find(s=>s.name==='image');
     await evaluate(`sceneCheck.load('image',${JSON.stringify(pictureScene.lut)},${JSON.stringify(pictureScene.colors)},0.65)`);
     const waitImage=async predicate=>{

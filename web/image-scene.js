@@ -76,7 +76,7 @@ export function createImageScene(gl, emptyTexture) {
     loading = item.id;
     try {
       const response = await fetch(`/api/images/${item.id}.jpg`);
-      if (!response.ok) throw new Error('Изображение недоступно. Выберите другое на вкладке «Экран».');
+      if (!response.ok) throw new Error('Изображение недоступно. Выберите другое в коллекции.');
       const bitmap = await createImageBitmap(await response.blob());
       let data, width, height;
       try {
