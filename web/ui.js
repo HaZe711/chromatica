@@ -67,16 +67,6 @@ function sceneThumbSvg(name, rawColors) {
        <circle cx="110" cy="38" r="34" fill="none" stroke="${c(2)}" stroke-width="0.9" opacity="0.28"/>`,
     );
   }
-  if (name === "voice") {
-    return wrap(
-      `<linearGradient id="${uid}v" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${c(4)}" stop-opacity="0.1"/><stop offset="55%" stop-color="${c(2)}"/><stop offset="100%" stop-color="${c(0)}"/></linearGradient>`,
-      `<g stroke="${c(3, 0.22)}" stroke-width="0.8"><line x1="0" y1="24" x2="160" y2="24"/><line x1="0" y1="42" x2="160" y2="42"/><line x1="0" y1="60" x2="160" y2="60"/><line x1="0" y1="78" x2="160" y2="78"/></g>
-       <path d="M4 62 C26 60 36 32 58 40 C78 48 92 22 122 36" fill="none" stroke="${c(1, 0.32)}" stroke-width="2.2" transform="translate(0,-10)"/>
-       <path d="M4 62 C26 60 36 32 58 40 C78 48 92 22 122 36" fill="none" stroke="url(#${uid}v)" stroke-width="6" opacity="0.35" stroke-linecap="round"/>
-       <path d="M4 62 C26 60 36 32 58 40 C78 48 92 22 122 36" fill="none" stroke="url(#${uid}v)" stroke-width="2.6" stroke-linecap="round"/>
-       <circle cx="122" cy="36" r="4" fill="#fff"/><circle cx="122" cy="36" r="9" fill="${c(0, 0.45)}"/>`,
-    );
-  }
   if (name === "nebula") {
     return wrap(
       `<radialGradient id="${uid}n"><stop offset="0%" stop-color="${c(0, 0.55)}"/><stop offset="55%" stop-color="${c(4, 0.25)}"/><stop offset="100%" stop-color="#000" stop-opacity="0"/></radialGradient>
@@ -162,13 +152,6 @@ function sceneThumbSvg(name, rawColors) {
        <path d="M10 62 C34 58 46 32 72 42 C92 50 104 28 122 38" fill="none" stroke="url(#${uid}hp)" stroke-width="2.4" stroke-linecap="round"/>
        <circle cx="122" cy="38" r="4.2" fill="#fff"/><circle cx="122" cy="38" r="9" fill="${c(0, 0.45)}"/>`,
     );
-  }
-  if (name === "strings") {
-    const lines = [20, 32, 44, 56, 68, 80].map((y, i) => {
-      const amp = (i % 2 ? 1 : -1) * (6 + (i % 3) * 3);
-      return `<path d="M12 ${y} Q55 ${y + amp} 80 ${y} T148 ${y}" fill="none" stroke="${c(i)}" stroke-width="${(2.2 - i * 0.2).toFixed(1)}" opacity="0.9"/>`;
-    }).join("");
-    return wrap("", lines);
   }
   if (name === "ether") {
     return wrap(
