@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from typing import Protocol
 
 import numpy as np
@@ -31,6 +32,10 @@ class Engine:
         self.hop = hop
         self.n_mels = n_mels
         self.features = Features.silent(n_mels)
+        self.features_at = time.perf_counter()  # когда посчитан последний снимок
+        # Источник точных часов (трек с офлайн-анализом в плеере): объект с
+        # clock_state() -> ClockState | None. Пока он есть, его часы идут в признаки.
+        self.reference = None
         self._blocks: queue.Queue[np.ndarray] = queue.Queue(maxsize=256)
         self._running = False
         self._thread: threading.Thread | None = None
@@ -38,6 +43,7 @@ class Engine:
     def start(self) -> None:
         self.source.start(self._on_block)
         self._analyzer = Analyzer(self.source.sample_rate, hop=self.hop, n_mels=self.n_mels)
+        self.clock = self._analyzer.clock
         self._running = True
         self._thread = threading.Thread(target=self._run, name="analysis", daemon=True)
         self._thread.start()
@@ -66,7 +72,12 @@ class Engine:
                 block = silence  # нет данных = тишина, иначе признаки «замёрзнут»
             pending = np.concatenate((pending, block))
             while pending.size >= hop:
-                self.features = self._analyzer.process(pending[:hop])
+                features = self._analyzer.process(pending[:hop])
+                reference = self.reference
+                if reference is not None and (clock := reference.clock_state()) is not None:
+                    features = features.with_clock(clock)
+                self.features = features
+                self.features_at = time.perf_counter()
                 pending = pending[hop:]
 
 

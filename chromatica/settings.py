@@ -1,7 +1,7 @@
-"""Настройки, которые переживают перезапуск: ленты (эффект, яркость, вкл/выкл)
-и палитра (пресет, правки, свои пресеты, адаптивность).
+"""Настройки, которые переживают перезапуск: ленты, палитра, общие регуляторы,
+экран и папка с музыкой.
 
-Хранятся в settings.json в корне проекта.
+Хранятся в settings.json в корне проекта, по разделам.
 """
 
 from __future__ import annotations
@@ -19,33 +19,40 @@ log = logging.getLogger(__name__)
 class Settings:
     def __init__(self, path: Path = SETTINGS_PATH):
         self.path = path
-        self.devices: dict[str, dict] = {}
-        self.palette: dict = {}
+        self.data: dict = {}
         self._lock = threading.Lock()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            self.devices = data.get("devices", {})
-            self.palette = data.get("palette", {})
+            if isinstance(data, dict):
+                self.data = data
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, AttributeError) as error:
+        except (OSError, ValueError) as error:
             log.warning("Не удалось прочитать %s: %s", path, error)
 
-    def device(self, key: str) -> dict:
-        return self.devices.get(key, {})
+    def get(self, section: str, default=None):
+        return self.data.get(section, {} if default is None else default)
 
-    def update_device(self, key: str, values: dict) -> None:
-        self.devices.setdefault(key, {}).update(values)
+    def set(self, section: str, value) -> None:
+        self.data[section] = value
         self._save()
+
+    def update(self, section: str, values: dict) -> None:
+        current = self.data.get(section)
+        self.data[section] = {**(current if isinstance(current, dict) else {}), **values}
+        self._save()
+
+    @property
+    def palette(self) -> dict:
+        return self.get("palette")
 
     def update_palette(self, values: dict) -> None:
-        self.palette = values
-        self._save()
+        self.set("palette", values)
 
     def _save(self) -> None:
-        data = {"devices": self.devices, "palette": self.palette}
         with self._lock:
+            text = json.dumps(self.data, ensure_ascii=False, indent=2)
             try:
-                self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                self.path.write_text(text, encoding="utf-8")
             except OSError as error:
                 log.warning("Не удалось сохранить %s: %s", self.path, error)

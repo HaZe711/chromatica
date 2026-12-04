@@ -1,13 +1,26 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from chromatica.analysis.features import Features
 from chromatica.effects.base import hsv_to_rgb, mirror
-from chromatica.effects.strip import EFFECTS
+from chromatica.effects.strip import EFFECTS as ALL_EFFECTS
 from chromatica.palette import PRESETS, Palette
 from chromatica.renderer import to_bytes
 
+EFFECTS = {name: cls for name, cls in ALL_EFFECTS.items() if not cls.service}  # светомузыка, без служебных
+
 RAINBOW = Palette.from_colors(PRESETS["Радуга"])
+
+
+@pytest.fixture(autouse=True)
+def fresh_director(monkeypatch):
+    """Режиссёр один на приложение: каждому тесту — свой, чтобы тесты не зависели друг от друга."""
+    import chromatica.effects.space as space
+    from chromatica.director.director import Director
+
+    monkeypatch.setattr(space, "DIRECTOR", Director(seed=0))
 
 
 def loud(count: int) -> Features:
@@ -109,3 +122,14 @@ def test_background_effects_are_gentle(name):
     assert stack.max() <= BACKGROUND_MAX + 1e-6
     # Ни одного резкого скачка: за кадр яркость светодиода меняется меньше чем на 3 %.
     assert np.abs(np.diff(stack, axis=0)).max() < 0.03
+
+
+def test_metronome_flashes_on_predicted_beat():
+    from chromatica.analysis.clock import ClockState
+
+    effect = ALL_EFFECTS["metronome"](30)
+    base = Features.silent(64)
+    on_beat = effect.render(replace(base, clock=ClockState(bpm=120, confidence=1.0, phase=0.0, bar_beat=0)), 0.016, RAINBOW)
+    between = effect.render(replace(base, clock=ClockState(bpm=120, confidence=1.0, phase=0.5, bar_beat=1)), 0.016, RAINBOW)
+    unsure = effect.render(replace(base, clock=ClockState(bpm=120, confidence=0.0, phase=0.0)), 0.016, RAINBOW)
+    assert on_beat.min() > 0.9 and between.max() < 0.05 and unsure.max() == 0.0

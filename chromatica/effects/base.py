@@ -6,6 +6,7 @@ import numpy as np
 
 from chromatica.analysis.features import Features
 from chromatica.palette import Palette
+from chromatica.room import Space
 
 
 class Effect:
@@ -18,6 +19,8 @@ class Effect:
     name = ""
     title = ""
     background = False  # фоновый: без вспышек, в тишине тихо светится, а не гаснет
+    service = False  # служебный (настройка, проверка), а не светомузыка
+    space: Space | None = None  # места светодиодов в комнате; ставит лента перед каждым кадром
 
     def __init__(self, n_leds: int):
         self.n_leds = n_leds

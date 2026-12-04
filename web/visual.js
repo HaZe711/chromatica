@@ -6,12 +6,14 @@
 // накоплением) → композит: тональная компрессия ACES, виньетка, дизеринг.
 
 import { createPaletteUI } from "/static/palette-ui.js";
+import { createImageScene } from "/static/image-scene.js";
 
 const SPECTRUM_BINS = 64;
 const HISTORY_ROWS = 256;   // история спектра: строка на каждые 1/60 с, ~4.3 с
 const HISTORY_RATE = 60;
 const LUT_SIZE = 60;
 const BLOOM_LEVELS = 6;
+const DROPS = 12;  // сколько последних ударов знает сцена
 
 const HASH = `
 float hash12(vec2 p) {
@@ -31,6 +33,7 @@ uniform sampler2D uPaletteLut;  // градиент общей палитры (�
 uniform vec3 uColors[6];        // опорные цвета палитры
 uniform sampler2D uParticles;   // слой с частицами этого кадра (если они есть)
 uniform sampler2D uState;       // состояние частиц (для updateParticle)
+uniform sampler2D uFrame;       // в present(): кадр, только что посчитанный render()
 uniform vec2 uResolution;
 uniform float uTime;            // секунды
 uniform float uMusicTime;       // «музыкальное время»: идёт быстрее, когда громче
@@ -40,6 +43,30 @@ uniform float uBass, uMid, uHigh, uLevel;
 uniform float uOnset, uKick;    // огибающие ударов: 1 в момент удара, затем затухают
 uniform float uKickCount, uOnsetCount;
 uniform float uEnergy, uPunch, uDensity, uBrightness;  // характер музыки за ~10 с
+// Мелодия (обычно вокал): высота 0..1 на шкале E2..C6 (в паузах держится
+// последняя), она же кадр назад — чтобы рисовать отрезок без разрывов,
+// уверенность 0..1 и «звучит ли мелодия» 0..1 (сглажено).
+uniform float uPitch, uPitchPrev, uPitchConf, uMelody;
+// Фразы мелодии: номер текущей фразы (для hash), сколько секунд в ней уже
+// спето и сколько секунд прошло с тех пор, как мелодия замолкла.
+uniform float uVoiceSeed, uVoiceLength, uVoiceIdle;
+// Гармония: корень аккорда по квинтовому кругу 0..1 (соседние аккорды — соседние
+// цвета; сглажено по кругу), минорный ли он (0/1, сглажено), сколько раз
+// сменился, мажорность звучания 0..1.
+uniform float uChordHue, uChordMinor, uChordCount, uMood;
+uniform float uBeatPhase;       // фаза доли 0..1
+uniform float uPartCount;       // сколько раз сменилась часть трека
+uniform float uPartAge;         // секунд с последней смены части (для плавных перестроек)
+// Драматургия (сглажено, 0..1): нарастание, провал, дроп (гаснет за ~такт),
+// громкость доли относительно обычной для трека.
+uniform float uBuild, uBreakdown, uDrop, uIntensity;
+// Последние удары (бочка и прочие атаки): x — номер (для hash), y — сколько
+// секунд прошло, z — сила (бочка 1, остальные ~0.4), w — 1, если удар был.
+#define DROPS ${DROPS}
+uniform vec4 uDrops[DROPS];
+// Для тех же ударов: в какой полосе спектра (0..1) был самый резкий рост и
+// насколько резким он был (0..1) — «акцентность» удара в его диапазоне.
+uniform float uDropBands[DROPS], uDropAccents[DROPS];
 
 in vec2 vUv;
 out vec4 outColor;
@@ -90,11 +117,26 @@ float spectrumAt(float x, float age) {
 
 float particleId(ivec2 cell) { return hash12(vec2(cell) + 0.5); }
 
+// Своё состояние сцены между кадрами: что render положит сюда, то в следующем
+// кадре придёт в texture(uPrev, uv).a (на экран альфа не попадает). Пример — ink.glsl.
+float sceneState = 1.0;
+
 #line 1
 `;
 
+// Необязательный второй проход: если в сцене есть `vec3 present(vec2 uv)`,
+// render() считает только состояние (оно копится через uPrev), а на экран идёт
+// present(), который читает это состояние из uFrame. Так затенение и прочая
+// «подача» не копятся в обратной связи. Пример — ink.glsl.
+const PRESENT_MAIN = `
+void main() { outColor = vec4(max(present(vUv), 0.0), 1.0); }
+`;
+
 const SCENE_MAIN = `
-void main() { outColor = vec4(max(render(vUv), 0.0), 1.0); }
+void main() {
+  vec3 color = max(render(vUv), 0.0);
+  outColor = vec4(color, sceneState);
+}
 `;
 
 const UPDATE_MAIN = `
@@ -261,6 +303,8 @@ function use(p, uniforms = {}, textures = {}) {
     if (l === null) continue;
     if (typeof value === "number") gl.uniform1f(l, value);
     else if (value instanceof Float32Array) gl.uniform3fv(l, value);
+    else if (value.vec4) gl.uniform4fv(l, value.vec4);
+    else if (value.floats) gl.uniform1fv(l, value.floats);
     else gl.uniform2f(l, value[0], value[1]);
   }
   Object.entries(textures).forEach(([name, texture], unit) => {
@@ -281,12 +325,12 @@ function texture2d({ width, height, internal, format, type, filter = gl.LINEAR, 
   return tex;
 }
 
-function withFramebuffer(texture, width, height) {
+function withFramebuffer(texture, width, height, clear = true) {
   const fbo = gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
   gl.clearColor(0, 0, 0, 1);
-  gl.clear(gl.COLOR_BUFFER_BIT);
+  if (clear) gl.clear(gl.COLOR_BUFFER_BIT);
   return { texture, fbo, width, height };
 }
 
@@ -299,7 +343,8 @@ function createTarget(width, height) {
 
 function createStateTarget(width, height, data) {
   const tex = texture2d({ width, height, internal: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, filter: gl.NEAREST, data });
-  return withFramebuffer(tex, width, height);
+  // Это начальные позиции и скорости, а не пустой буфер изображения.
+  return withFramebuffer(tex, width, height, false);
 }
 
 function destroyTarget(target) {
@@ -331,8 +376,9 @@ const historyTexture = texture2d({
 });
 const paletteTexture = texture2d({ width: LUT_SIZE, height: 1, internal: gl.RGBA16F, format: gl.RGBA, type: gl.FLOAT, wrapS: gl.REPEAT });
 const blackTexture = texture2d({ width: 1, height: 1, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, data: new Uint8Array([0, 0, 0, 255]) });
+const imageScene = createImageScene(gl, blackTexture);
 
-let targets = null;  // { scene: [A, B], particles, mips: [...] }
+let targets = null;  // { scene: [A, B], particles, present, mips: [...] }
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -341,7 +387,7 @@ function resize() {
   if (targets && canvas.width === width && canvas.height === height) return;
   canvas.width = width;
   canvas.height = height;
-  if (targets) [...targets.scene, targets.particles, ...targets.mips].forEach(destroyTarget);
+  if (targets) [...targets.scene, targets.particles, targets.present, ...targets.mips].forEach(destroyTarget);
   const mips = [];
   for (let i = 1; i <= BLOOM_LEVELS; i++) {
     mips.push(createTarget(Math.max(1, width >> i), Math.max(1, height >> i)));
@@ -349,6 +395,7 @@ function resize() {
   targets = {
     scene: [createTarget(width, height), createTarget(width, height)],
     particles: createTarget(width, height),
+    present: createTarget(width, height),
     mips,
   };
 }
@@ -396,6 +443,113 @@ const audio = {
   connected: false,
 };
 
+// Музыкальные признаки посложнее громкостей: мелодия, гармония, части, удары.
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const music = {
+  pitch: 0.5, pitchTarget: 0.5, pitchPrev: 0.5,
+  conf: 0, confTarget: 0, melody: 0, melodyTarget: 0,
+  voiceSeed: 0, voiceLength: 0, voiceIdle: 10,
+  chordHue: 0, chordHueTarget: 0, minor: 0, minorTarget: 0, chord: "", chordCount: 0,
+  mood: 0.5, moodTarget: 0.5,
+  phase: 0, partStart: -1, partCount: 0, partTime: -1e6,
+  build: 0, buildTarget: 0, breakdown: 0, breakdownTarget: 0,
+  drop: 0, dropTarget: 0, intensity: 0, intensityTarget: 0,
+  drops: [],  // { seed, time, strength, band, accent }, новые в конце
+  prevSpectrum: new Float32Array(SPECTRUM_BINS),
+  dropSeed: 0,
+};
+
+function readMusic(f) {
+  const p = f.pitch;
+  if (p) {
+    if (p.hz > 0 && p.confidence > 0.1) music.pitchTarget = p.height;
+    music.confTarget = p.confidence;
+    music.melodyTarget = p.melody;
+  }
+  const h = f.harmony;
+  if (h) {
+    if (h.chord && h.chord !== music.chord) {
+      const minor = h.chord.endsWith("m");
+      const root = NOTE_NAMES.indexOf(minor ? h.chord.slice(0, -1) : h.chord);
+      if (root >= 0) {
+        music.chord = h.chord;
+        music.chordHueTarget = ((root * 7) % 12) / 12;
+        music.minorTarget = minor ? 1 : 0;
+        music.chordCount++;
+      }
+    }
+    music.moodTarget = h.mood ?? 0.5;
+  }
+  const dyn = f.dynamics;
+  if (dyn) {
+    music.buildTarget = dyn.build ?? 0;
+    music.breakdownTarget = dyn.breakdown ?? 0;
+    music.dropTarget = dyn.drop ?? 0;
+    music.intensityTarget = dyn.intensity ?? 0;
+  }
+  const c = f.clock;
+  if (c) {
+    music.phase = c.phase ?? 0;
+    if (c.part_start >= 0 && c.part_start !== music.partStart) {
+      if (music.partStart >= 0) { music.partCount++; music.partTime = performance.now() / 1000; }
+      music.partStart = c.part_start;
+    }
+  }
+  const now = performance.now() / 1000;
+  // Где удар: полоса с самым резким ростом спектра с прошлого кадра.
+  let band = 0, accent = 0;
+  for (let i = 0; i < SPECTRUM_BINS; i++) {
+    const rise = (f.spectrum[i] ?? 0) - music.prevSpectrum[i];
+    if (rise > accent) { accent = rise; band = (i + 0.5) / SPECTRUM_BINS; }
+  }
+  for (let i = 0; i < SPECTRUM_BINS; i++) music.prevSpectrum[i] = f.spectrum[i] ?? 0;
+  const addDrop = (strength) => {
+    music.drops.push({ seed: ++music.dropSeed, time: now, strength, band, accent: Math.min(1, accent * 2.5) });
+    if (music.drops.length > DROPS) music.drops.shift();
+  };
+  if (f.kick_count > audio.kickCount) addDrop(1);
+  else if (f.onset_count > audio.onsetCount) addDrop(0.4);
+}
+
+function smoothMusic(dt) {
+  const k = (tau) => 1 - Math.exp(-dt / tau);
+  music.pitchPrev = music.pitch;
+  music.pitch += (music.pitchTarget - music.pitch) * k(0.04);
+  music.conf += (music.confTarget - music.conf) * k(0.08);
+  music.melody += (music.melodyTarget - music.melody) * k(0.15);
+  // Фраза: мелодия звучит — копим длину; пауза дольше 0.6 с — следующая фраза.
+  const singing = music.melody * Math.min(1, music.conf * 2);
+  if (singing > 0.3) {
+    if (music.voiceIdle > 0.6) { music.voiceSeed++; music.voiceLength = 0; }
+    music.voiceIdle = 0;
+    music.voiceLength += dt * singing;
+  } else {
+    music.voiceIdle += dt;
+  }
+  // Цвет аккорда идёт к новому по кратчайшей дуге круга.
+  let d = music.chordHueTarget - music.chordHue;
+  d -= Math.round(d);
+  music.chordHue = (music.chordHue + d * k(0.35) + 1) % 1;
+  music.minor += (music.minorTarget - music.minor) * k(0.35);
+  music.mood += (music.moodTarget - music.mood) * k(1.0);
+  music.build += (music.buildTarget - music.build) * k(0.3);
+  music.breakdown += (music.breakdownTarget - music.breakdown) * k(0.3);
+  // Дроп — вспышка: вверх мгновенно, вниз плавно (огибающая уже гаснет за такт).
+  music.drop = Math.max(music.dropTarget, music.drop + (music.dropTarget - music.drop) * k(0.15));
+  music.intensity += (music.intensityTarget - music.intensity) * k(0.2);
+}
+
+function dropUniforms() {
+  const now = performance.now() / 1000;
+  const data = new Float32Array(DROPS * 4), bands = new Float32Array(DROPS), accents = new Float32Array(DROPS);
+  music.drops.forEach((d, i) => {
+    data.set([d.seed, now - d.time, d.strength, 1], i * 4);
+    bands[i] = d.band;
+    accents[i] = d.accent;
+  });
+  return { uDrops: { vec4: data }, uDropBands: { floats: bands }, uDropAccents: { floats: accents } };
+}
+
 let socket = null;
 
 function send(message) {
@@ -413,10 +567,12 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "palette") setPalette(message.lut, message.colors);
     if (paletteUI.handle(message)) return;
+    if (message.type === "screen") return followScreen(message.current);
     if (message.type !== "frame") return;
     const f = message.features;
     for (const k of [...KEYS, ...MOOD]) audio.target[k] = f[k] ?? 0;
     audio.spectrumTarget.set(f.spectrum.slice(0, SPECTRUM_BINS));
+    readMusic(f);  // до обновления счётчиков: по их росту видно новые удары
     audio.kickCount = f.kick_count;
     audio.onsetCount = f.onset_count;
   };
@@ -467,7 +623,7 @@ const scenes = { list: [], index: 0, current: null };
 
 function parseMeta(source) {
   const meta = { bloom: 0.8, threshold: 0.5, exposure: 1.0, particles: 65536, particle_size: 2.0, palette: "Радуга" };
-  const keys = "title|palette|bloom|threshold|exposure|particles|particle_size";
+  const keys = "title|palette|bloom|threshold|exposure|particles|particle_size|exact";
   for (const [, key, value] of source.matchAll(new RegExp(`^\\/\\/\\s*(${keys})\\s*:\\s*(.+)$`, "gm"))) {
     if (key === "title" || key === "palette") meta[key] = value.trim();
     else if (Number.isFinite(parseFloat(value))) meta[key] = parseFloat(value);
@@ -529,7 +685,7 @@ function showError(text) {
 }
 
 function reportScenePalette() {
-  if (scenes.current) send({ type: "scene_palette", name: scenes.current.meta.palette });
+  if (scenes.current && scenes.current.name !== "image") send({ type: "scene_palette", name: scenes.current.meta.palette });
 }
 
 function buildParticles(meta, prelude, source, previous) {
@@ -555,6 +711,7 @@ function buildParticles(meta, prelude, source, previous) {
 function destroyScene(scene) {
   if (!scene) return;
   deleteProgram(scene.program);
+  deleteProgram(scene.present);
   if (scene.particles) {
     deleteProgram(scene.particles.update);
     deleteProgram(scene.particles.draw);
@@ -569,11 +726,13 @@ function buildScene(name, source) {
   const meta = parseMeta(source);
   const compiled = program(prelude + source + SCENE_MAIN);
   const previous = scenes.current;
-  let particles;
+  let particles, present = null;
   try {
+    if (/\bvec3\s+present\s*\(/.test(source)) present = program(prelude + source + PRESENT_MAIN);
     particles = buildParticles(meta, prelude, source, previous?.name === name ? previous : null);
   } catch (error) {
     deleteProgram(compiled);
+    deleteProgram(present);
     throw error;
   }
   destroyScene(previous);
@@ -586,7 +745,7 @@ function buildScene(name, source) {
   const auto = Object.fromEntries(params.filter((p) => p.auto).map((p) => [p.name, !!saved.auto?.[p.name]]));
   // Время сцены переживает правку файла, иначе картинка прыгнет при каждом сохранении.
   const time = previous?.name === name ? previous.time : musicTime;
-  scenes.current = { name, source, meta, program: compiled, particles, params, values, auto, time };
+  scenes.current = { name, source, meta, program: compiled, present, particles, params, values, auto, time };
   ui.title.textContent = meta.title || name;
   const signature = JSON.stringify(params);
   if (previous?.name !== name || previous?.paramsSignature !== signature) buildParamControls(scenes.current);
@@ -652,6 +811,16 @@ function syncAutoControls() {
   }
 }
 
+// Сцену можно выбрать на пульте (страница «Экран») или здесь стрелками;
+// сервер помнит текущую и рассылает её всем открытым экранам.
+let serverScene = null;
+
+function followScreen(name) {
+  serverScene = name;
+  const index = scenes.list.findIndex((s) => s.name === name);
+  if (index >= 0 && name !== scenes.current?.name) loadScene(index);
+}
+
 async function loadScene(index) {
   if (!scenes.list.length) return;
   scenes.index = (index + scenes.list.length) % scenes.list.length;
@@ -668,6 +837,7 @@ async function loadScene(index) {
   }
   location.hash = name;
   try { localStorage.setItem("chromatica.scene", name); } catch {}
+  if (name !== serverScene) send({ type: "screen_report", name });
 }
 
 // Живая правка: раз в секунду перечитываем файл текущей сцены.
@@ -689,10 +859,30 @@ async function watchScene() {
   setTimeout(watchScene, 1000);
 }
 
+// Сцены подхватываются на лету, а код самого экрана — нет: если поменялся
+// какой-то из его скриптов, страница перезагружается, иначе новые сцены
+// работали бы на старом движке.
+const CODE_FILES = ["/static/visual.js", "/static/image-scene.js", "/static/image-tools.js", "/static/palette-ui.js"];
+const codeVersions = new Map();
+
+async function watchCode() {
+  for (const file of CODE_FILES) {
+    try {
+      const response = await fetch(file, { method: "HEAD", cache: "no-store" });
+      const version = response.headers.get("ETag") || response.headers.get("Last-Modified");
+      if (!version) continue;
+      if (codeVersions.has(file) && codeVersions.get(file) !== version) return location.reload();
+      codeVersions.set(file, version);
+    } catch {}
+  }
+  setTimeout(watchCode, 2000);
+}
+
 async function init() {
+  watchCode();
   const response = await fetch("/api/scenes");
   scenes.list = await response.json();
-  let saved = location.hash.slice(1);
+  let saved = serverScene || location.hash.slice(1);
   if (!saved) try { saved = localStorage.getItem("chromatica.scene") || ""; } catch {}
   const index = Math.max(0, scenes.list.findIndex((s) => s.name === saved));
   await loadScene(index);
@@ -714,6 +904,7 @@ function frame(now) {
 
   resize();
   smoothAudio(dt);
+  smoothMusic(dt);
   const v = audio.value;
   const musicStep = dt * (0.25 + 1.5 * v.level + 0.8 * v.kick);
   musicTime += musicStep;
@@ -723,6 +914,13 @@ function frame(now) {
   pushHistory(elapsed);  // история идёт по реальному времени, иначе при редких кадрах в ней дыры
 
   const scene = scenes.current;
+  imageScene.tick(dt, scene?.name === "image");
+  const imageBindings = scene?.name === "image" ? imageScene.bindings() : null;
+  const imageNote = document.getElementById("image-note");
+  if (imageNote) {
+    imageNote.hidden = scene?.name !== "image" || !imageScene.message;
+    imageNote.textContent = imageScene.message;
+  }
   if (scene) {
     for (const p of scene.params) if (p.auto && scene.auto[p.name]) scene.values[p.name] = autoValue(p);
     if (now - autoSync > 100) { syncAutoControls(); autoSync = now; }
@@ -743,9 +941,16 @@ function frame(now) {
     uEnergy: v.energy, uPunch: v.punch, uDensity: v.density, uBrightness: v.brightness,
     uHistoryHead: history.head,
     uColors: palette.colors,
+    uPitch: music.pitch, uPitchPrev: music.pitchPrev, uPitchConf: music.conf, uMelody: music.melody,
+    uVoiceSeed: music.voiceSeed, uVoiceLength: music.voiceLength, uVoiceIdle: music.voiceIdle,
+    uChordHue: music.chordHue, uChordMinor: music.minor, uChordCount: music.chordCount, uMood: music.mood,
+    uBeatPhase: music.phase, uPartCount: music.partCount, uPartAge: now / 1000 - music.partTime,
+    uBuild: music.build, uBreakdown: music.breakdown, uDrop: music.drop, uIntensity: music.intensity,
+    ...dropUniforms(),
     ...(scene?.values ?? {}),
+    ...(imageBindings?.uniforms ?? {}),
   };
-  const shared = { uSpectrum: spectrumTexture, uHistory: historyTexture, uPaletteLut: paletteTexture };
+  const shared = { uSpectrum: spectrumTexture, uHistory: historyTexture, uPaletteLut: paletteTexture, ...(imageBindings?.textures ?? {}) };
 
   if (scene?.particles?.state) {
     const particles = scene.particles;
@@ -770,7 +975,13 @@ function frame(now) {
     draw(write);
     targets.scene.reverse();
   }
-  const current = targets.scene[0];
+  let current = targets.scene[0];
+  if (scene?.present) {
+    const particleLayer = scene.particles ? targets.particles.texture : blackTexture;
+    use(scene.present, uniforms, { ...shared, uFrame: current.texture, uPrev: current.texture, uParticles: particleLayer, uState: blackTexture });
+    draw(targets.present);
+    current = targets.present;
+  }
   const meta = scene?.meta ?? parseMeta("");
 
   // Bloom: даунсемпл с порогом, затем апсемпл с накоплением в более крупный уровень.
@@ -796,7 +1007,7 @@ function frame(now) {
     uExposure: meta.exposure,
     uKick: v.kick,
     uTime: now / 1000,
-    uExact: scene?.values?.exact ?? 0,  // соглашение: параметр сцены `exact` — «Точные цвета»
+    uExact: scene?.values?.exact ?? meta.exact ?? 0,  // «Точные цвета»: параметр сцены `exact` или строка `// exact: 1`
   }, { uScene: current.texture, uBloom: targets.mips[0].texture });
   draw(null);
 

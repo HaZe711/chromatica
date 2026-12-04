@@ -6,3 +6,6 @@ dist/
 build/
 *.egg-info/
 settings.json
+cache/
+shows/
+images/

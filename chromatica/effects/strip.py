@@ -6,6 +6,7 @@ import numpy as np
 
 from chromatica.analysis.features import Features
 from chromatica.effects.base import Effect, half_length, mirror, resample
+from chromatica.effects.space import DirectorEffect, RoomCheck, RoomPulse, ShowEffect
 from chromatica.palette import Palette
 
 WHITE = np.ones(3, np.float32)
@@ -210,6 +211,47 @@ class Waves(Effect):
         return mirror(np.clip(out, 0.0, 1.0), self.n_leds)
 
 
+class Bar(Effect):
+    """Такт (эксперимент на музыкальных часах): полуленты поделены на 4 зоны —
+    доли такта. Зона текущей доли вспыхивает точно в долю (по предсказанной
+    сетке, а не после удара), прошедшие доли такта тлеют, сильная доля ярче.
+    Цвет задаёт часть трека: одинаковые части светятся одинаково, а на начале
+    фразы по ленте проходит светлая волна. Пока часы не уверены, эффект
+    плавно уходит в простую полосу громкости."""
+
+    name = "bar"
+    title = "Такт (β)"
+
+    def __init__(self, n_leds: int):
+        super().__init__(n_leds)
+        self._confidence = 0.0
+        self._hue = 0.0
+
+    def render(self, f: Features, dt: float, palette: Palette) -> np.ndarray:
+        c = f.clock
+        half = half_length(self.n_leds)
+        position = np.linspace(0.0, 1.0, half, endpoint=False)
+        self._confidence += (min(1.0, c.confidence * 2.0) - self._confidence) * (1.0 - np.exp(-dt / 0.5))
+        target = (max(c.section, 0) * 0.23 + c.phrase_bar * 0.015) % 1.0
+        delta = (target - self._hue + 0.5) % 1.0 - 0.5
+        self._hue += delta * (1.0 - np.exp(-dt / 0.4))  # смена части — плавный переход цвета
+
+        zone = np.minimum((position * 4).astype(int), 3)
+        flash = (1.0 - c.phase) ** 2 * (1.0 if c.bar_beat == 0 else 0.7)
+        value = np.where(zone == c.bar_beat, 0.25 + 0.75 * flash, np.where(zone < c.bar_beat, 0.18, 0.04))
+        value *= 0.4 + 0.6 * f.level
+        color = palette.sample(self._hue + 0.06 * zone + 0.1 * position)
+        if c.phrase_bar == 0 and c.bar_beat == 0:  # начало фразы: светлая волна к краям
+            sweep = np.exp(-(((position - c.phase) / 0.08) ** 2)) * (1.0 - c.phase)
+            color = color + (WHITE - color) * (0.7 * sweep)[:, None]
+            value = np.maximum(value, sweep)
+        tact = color * value[:, None]
+
+        level = np.clip(f.level * half - np.arange(half), 0.0, 1.0)[:, None] * palette.sample(self._hue + 0.2 * position)
+        out = tact * self._confidence + level * (0.6 * (1.0 - self._confidence))
+        return mirror(np.clip(out, 0.0, 1.0).astype(np.float32), self.n_leds)
+
+
 # ---------- фоновые эффекты: без вспышек, все изменения плавные ----------
 
 BACKGROUND_MAX = 0.6  # фоновые эффекты не разгораются на полную яркость
@@ -295,7 +337,24 @@ class Embers(Effect):
         return (color * value[:, None]).astype(np.float32)
 
 
+class Metronome(Effect):
+    """Метроном для настройки опережения: вся лента вспыхивает белым точно в
+    предсказанную долю (сильная доля ярче). Двигайте «Опережение» на странице
+    «Ленты», пока вспышки не совпадут с бочкой на слух."""
+
+    name = "metronome"
+    title = "Метроном (синхронизация)"
+    service = True
+
+    def render(self, f: Features, dt: float, palette: Palette) -> np.ndarray:
+        c = f.clock
+        if c.confidence < 0.15:
+            return np.zeros((self.n_leds, 3), np.float32)
+        flash = np.exp(-c.phase * 10.0) * (1.0 if c.bar_beat == 0 else 0.55)
+        return np.full((self.n_leds, 3), flash, np.float32)
+
+
 EFFECTS: dict[str, type[Effect]] = {
     cls.name: cls
-    for cls in (Scroll, ColorScroll, Spectrum, Energy, Sparkles, Waves, Drift, Breath, Embers)
+    for cls in (Scroll, ColorScroll, Spectrum, Energy, Sparkles, Waves, Bar, Drift, Breath, Embers, RoomPulse, DirectorEffect, ShowEffect, Metronome, RoomCheck)
 }

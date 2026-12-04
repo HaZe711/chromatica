@@ -60,3 +60,20 @@ def test_effects_can_differ_per_device():
     assert renderer.effect_name == ""
     renderer.set_effect("energy")
     assert [d.effect_name for d in devices] == ["energy", "energy"]
+
+
+def test_preview_only_keeps_frames_off_the_strips():
+    """«Только на экране»: превью считается, на ленту не уходит; «Мигнуть» — всё равно уходит."""
+    output = CountingOutput()
+    device = Device("strip", 10, 60.0, output)
+    previews = []
+    engine = SimpleNamespace(features=Features.silent(64))
+    renderer = Renderer(engine, [device], "scroll", on_frame=lambda f, p, fps: previews.append(p))
+    renderer.preview_only = True
+    renderer.start()
+    time.sleep(0.3)
+    assert not output.frames and previews
+    device.identify_until = time.perf_counter() + 0.3
+    time.sleep(0.2)
+    renderer.stop()
+    assert output.frames

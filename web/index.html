@@ -4,54 +4,44 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chromatica</title>
+  <link rel="icon" type="image/png" href="/static/icon.png">
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/palette-ui.css">
 </head>
 <body>
-  <header>
-    <h1>Chromatica</h1>
-    <div class="status">
-      <a href="/visual" class="chip link" title="Полноэкранная визуализация (средняя кнопка мыши — в новой вкладке)">Экран →</a>
-      <span id="connection" class="chip off">нет связи</span>
-      <span id="device" class="chip"></span>
-      <span id="fps" class="chip"></span>
-    </div>
-  </header>
-
-  <main>
-    <section>
-      <div class="section-head">
-        <h2>Ленты</h2>
-        <div id="effects" class="segmented"></div>
+  <div class="app">
+    <nav class="sidebar" id="nav">
+      <div class="brand">Chromatica</div>
+      <div class="nav-links" id="nav-links"></div>
+      <div class="sidebar-foot">
+        <span id="connection" class="dot off" title="Связь с ядром"></span>
+        <span id="audio-source" class="muted"></span>
+        <span id="fps" class="muted"></span>
       </div>
-      <div id="strips" class="strips"></div>
-    </section>
+    </nav>
 
-    <section>
-      <h2>Палитра</h2>
-      <div id="palette"></div>
-    </section>
-
-    <section>
-      <h2>Спектр</h2>
-      <canvas id="spectrum" class="spectrum"></canvas>
-      <div class="meters" id="meters"></div>
-    </section>
-
-    <section>
-      <div class="section-head">
-        <h2>История, 6 с</h2>
-        <div class="legend">
-          <span style="--c: var(--bass)">бас</span>
-          <span style="--c: var(--mid)">середина</span>
-          <span style="--c: var(--high)">верха</span>
-          <span style="--c: var(--kick)">бочка</span>
-          <span style="--c: var(--onset)">онсет</span>
+    <div class="content">
+      <header class="topbar">
+        <h1 id="page-title"></h1>
+        <div class="beat" id="beat" title="Музыкальные часы: темп и доли такта">
+          <span class="bpm" id="bpm">—</span>
+          <span class="beat-dots"><i></i><i></i><i></i><i></i></span>
+          <span class="section-badge" id="section-badge" title="Часть трека">—</span>
         </div>
-      </div>
-      <canvas id="history" class="history"></canvas>
-    </section>
-  </main>
+        <div class="master">
+          <label class="master-brightness" title="Общая яркость всех лент">
+            <span>Яркость</span>
+            <input id="master-brightness" type="range" min="0" max="100" step="1">
+            <span id="master-percent" class="num"></span>
+          </label>
+          <button id="blackout" class="blackout" title="Погасить все ленты (B)"></button>
+        </div>
+      </header>
+
+      <main id="pages"></main>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
 
   <script type="module" src="/static/app.js"></script>
 </body>

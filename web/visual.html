@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chromatica — экран</title>
+  <link rel="icon" type="image/png" href="/static/icon.png">
   <link rel="stylesheet" href="/static/visual.css">
   <link rel="stylesheet" href="/static/palette-ui.css">
 </head>
 <body>
   <canvas id="screen"></canvas>
+  <div id="image-note" role="status" hidden style="position:fixed;inset:45% 10% auto;text-align:center;color:#c7ccd8;font:16px system-ui;pointer-events:none"></div>
   <div id="hud" class="hud">
     <div class="row">
       <a href="/" class="back" title="Вернуться на пульт (P)">← Пульт</a>
