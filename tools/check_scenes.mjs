@@ -140,7 +140,9 @@ try {
       await imageAPI('POST', await prepareImage(new File([blob],n?'portrait.png':'landscape.png',{type:'image/png'})));
     }
   })()`);
-  for (const scene of process.env.IMAGE_ONLY ? catalog.filter(s=>s.name==='image') : catalog) {
+  const only = process.env.SCENE ? catalog.filter(s => s.name === process.env.SCENE)
+    : process.env.IMAGE_ONLY ? catalog.filter(s => s.name === 'image') : catalog;
+  for (const scene of only) {
     for (const level of [0, 0.65]) {
       const loaded = await evaluate(`sceneCheck.load(${JSON.stringify(scene.name)}, ${JSON.stringify(scene.lut)}, ${JSON.stringify(scene.colors)}, ${level})`);
       if (loaded.error) throw new Error(`${scene.name}: ${loaded.error}`);
@@ -167,29 +169,31 @@ try {
     }
     console.log(`${scene.name}: OK`);
   }
-  const pictureScene=catalog.find(s=>s.name==='image');
-  await evaluate(`sceneCheck.load('image',${JSON.stringify(pictureScene.lut)},${JSON.stringify(pictureScene.colors)},0.65)`);
-  const waitImage=async predicate=>{
-    for(let i=0;i<200;i++) { await evaluate('sceneCheck.step()'); if(await evaluate(`(${predicate})(sceneCheck.imageStatus())`)) return; await sleep(100); }
-    throw new Error('Image state timeout: '+JSON.stringify(await evaluate('sceneCheck.imageStatus()'))+' API: '+JSON.stringify(await evaluate('(async()=>({now:Date.now()/1000,state:await(await fetch("/api/images")).json(),stats:sceneCheck.status(),trace:globalThis.imageTrace}))()'))+' exceptions: '+JSON.stringify(errors));
-  };
-  await waitImage('s=>s.uImageReady===1 && !s.message');
-  await advance(500);
-  const imgStatus=await evaluate('sceneCheck.status()');
-  if(imgStatus.error || imgStatus.gl) throw new Error('Image scene: '+JSON.stringify(imgStatus));
-  await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); await imageAPI('PATCH',{selected:s.items[1].id,fit:1});})()`);
-  await waitImage('s=>s.uImageReady===1 && s.uImageAspect<1 && s.uImageMix===1 && s.imageFit===1');
-  await writeFile(path.join(output,'image-portrait.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
-  // Timer advances without a second screen issuing commands.
-  await evaluate(`globalThis.imageTrace=[]; setInterval(()=>{const s=sceneCheck.imageStatus();imageTrace.push([Date.now()/1000,s.uImageAspect,s.uImageMix,s.message]);if(imageTrace.length>50)imageTrace.shift()},500)`);
-  await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); await imageAPI('PATCH',{interval:10});})()`);
-  await waitImage('s=>s.uImageAspect>1 && s.uImageMix===1');
-  await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); for(const i of s.items) await imageAPI('DELETE',undefined,i.id);})()`);
-  await waitImage('s=>s.uImageReady===0 && s.message.includes("Добавьте")');
-  console.log('Image upload, portrait fit, slideshow and empty collection: OK');
+  if (!process.env.SCENE || process.env.SCENE === 'image') {
+    const pictureScene=catalog.find(s=>s.name==='image');
+    await evaluate(`sceneCheck.load('image',${JSON.stringify(pictureScene.lut)},${JSON.stringify(pictureScene.colors)},0.65)`);
+    const waitImage=async predicate=>{
+      for(let i=0;i<200;i++) { await evaluate('sceneCheck.step()'); if(await evaluate(`(${predicate})(sceneCheck.imageStatus())`)) return; await sleep(100); }
+      throw new Error('Image state timeout: '+JSON.stringify(await evaluate('sceneCheck.imageStatus()'))+' API: '+JSON.stringify(await evaluate('(async()=>({now:Date.now()/1000,state:await(await fetch("/api/images")).json(),stats:sceneCheck.status(),trace:globalThis.imageTrace}))()'))+' exceptions: '+JSON.stringify(errors));
+    };
+    await waitImage('s=>s.uImageReady===1 && !s.message');
+    await advance(500);
+    const imgStatus=await evaluate('sceneCheck.status()');
+    if(imgStatus.error || imgStatus.gl) throw new Error('Image scene: '+JSON.stringify(imgStatus));
+    await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); await imageAPI('PATCH',{selected:s.items[1].id,fit:1});})()`);
+    await waitImage('s=>s.uImageReady===1 && s.uImageAspect<1 && s.uImageMix===1 && s.imageFit===1');
+    await writeFile(path.join(output,'image-portrait.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    // Timer advances without a second screen issuing commands.
+    await evaluate(`globalThis.imageTrace=[]; setInterval(()=>{const s=sceneCheck.imageStatus();imageTrace.push([Date.now()/1000,s.uImageAspect,s.uImageMix,s.message]);if(imageTrace.length>50)imageTrace.shift()},500)`);
+    await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); await imageAPI('PATCH',{interval:10});})()`);
+    await waitImage('s=>s.uImageAspect>1 && s.uImageMix===1');
+    await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); for(const i of s.items) await imageAPI('DELETE',undefined,i.id);})()`);
+    await waitImage('s=>s.uImageReady===0 && s.message.includes("Добавьте")');
+    console.log('Image upload, portrait fit, slideshow and empty collection: OK');
+  }
   if (errors.length) throw new Error(JSON.stringify(errors));
   await writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
-  console.log(`Checked ${process.env.IMAGE_ONLY ? 1 : catalog.length} scenes; screenshots: ${output}`);
+  console.log(`Checked ${only.length} scenes; screenshots: ${output}`);
   await call('Browser.close');
 } finally {
   ws?.close(); browser.kill(); imageServer.kill(); server.close();

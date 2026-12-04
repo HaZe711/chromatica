@@ -26,10 +26,10 @@ def test_bundled_scenes_have_titles():
 
 def test_scene_without_title_uses_file_name(tmp_path):
     (tmp_path / "b.glsl").write_text("vec3 render(vec2 uv) { return vec3(0.0); }", encoding="utf-8")
-    (tmp_path / "a.glsl").write_text("// title: Альфа\n// palette: Лава\n", encoding="utf-8")
+    (tmp_path / "a.glsl").write_text("// title: Альфа\n// palette: Лава\n// palettes: Лава, Закат\n", encoding="utf-8")
     (tmp_path / "notes.txt").write_text("не сцена", encoding="utf-8")
     assert list_scenes(tmp_path) == [
-        {"name": "a", "title": "Альфа", "palette": "Лава"},
+        {"name": "a", "title": "Альфа", "palette": "Лава", "palettes": ["Лава", "Закат"]},
         {"name": "b", "title": "b", "palette": "Радуга"},
     ]
 

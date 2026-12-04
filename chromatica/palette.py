@@ -297,12 +297,22 @@ class PaletteManager:
         self.colors = np.asarray(colors if _valid(colors) else self._preset_colors(self.preset), np.float32)
         self.modified = bool(saved.get("modified", False))
         self.adaptive = bool(saved.get("adaptive", False))
+        self.scene_name = ""
         self.scene_palette = DEFAULT_PRESET
+        self.scene_defaults: list[str] = []
 
         candidates = saved.get("auto_candidates")
         self.auto_candidates = [n for n in candidates if self._exists(n)] if isinstance(candidates, list) else []
         if not self.auto_candidates:
             self.auto_candidates = list(PRESETS)
+        raw_scene_cands = saved.get("scene_candidates", {})
+        self.scene_candidates: dict[str, list[str]] = {}
+        if isinstance(raw_scene_cands, dict):
+            for sname, names in raw_scene_cands.items():
+                if isinstance(sname, str) and isinstance(names, list):
+                    valid = [n for n in dict.fromkeys(names) if self._exists(n)]
+                    if valid:
+                        self.scene_candidates[sname] = valid
         self.auto_current = self.auto_candidates[0]
         self.auto_reason = ""
         self._auto_since = 0.0
@@ -357,28 +367,44 @@ class PaletteManager:
         self._live_lab = self._live_lab + (target_lab - self._live_lab) * k
         return Palette.from_colors(from_oklab(self._live_lab))
 
+    def active_candidates(self) -> list[str]:
+        """Пул пресетов для автовыбора: настройки текущей сцены → её дефолт → общий список."""
+        if self.scene_name and self.scene_name in self.scene_candidates:
+            valid = [n for n in self.scene_candidates[self.scene_name] if self._exists(n)]
+            if valid:
+                return valid
+        if self.scene_defaults:
+            valid = [n for n in self.scene_defaults if self._exists(n)]
+            if valid:
+                return valid
+        return list(self.auto_candidates)
+
     def state(self) -> dict:
         with self._lock:
+            active = self.active_candidates()
             return {
                 "mode": self.mode,
                 "preset": self.preset,
                 "colors": _rounded(self.base_colors()),
                 "modified": self.modified and self.mode == "preset",
                 "adaptive": self.adaptive,
+                "scene_name": self.scene_name,
                 "scene_palette": self.scene_palette,
+                "scene_defaults": [n for n in self.scene_defaults if self._exists(n)],
+                "scene_custom_candidates": bool(self.scene_name and self.scene_name in self.scene_candidates),
                 "auto_current": self.auto_current,
-                "auto_candidates": list(self.auto_candidates),
+                "auto_candidates": active,
                 "auto_reason": self.auto_reason,
                 "mood": [round(float(x), 2) for x in self.mood],
                 "mood_labels": list(MOOD_LABELS),
                 "ranking": [
                     [name, round(distance, 2)]
-                    for distance, name in rank_presets(self._anchors(self.auto_candidates), self.mood)[:3]
+                    for distance, name in rank_presets(self._anchors(active), self.mood)[:3]
                 ],
                 "examples": {name: len(points) for name, points in self.examples.items() if points},
                 "current": self._current_name(),
-                "presets": [{"name": name, "builtin": True} for name in PRESETS]
-                + [{"name": name, "builtin": False} for name in self.user_presets],
+                "presets": [{"name": name, "builtin": True, "colors": _rounded(colors)} for name, colors in PRESETS.items()]
+                + [{"name": name, "builtin": False, "colors": _rounded(colors)} for name, colors in self.user_presets.items()],
             }
 
     def to_settings(self) -> dict:
@@ -389,6 +415,7 @@ class PaletteManager:
             "modified": self.modified,
             "adaptive": self.adaptive,
             "auto_candidates": list(self.auto_candidates),
+            "scene_candidates": {k: list(v) for k, v in self.scene_candidates.items()},
             "examples": self.examples,
             "user_presets": self.user_presets,
         }
@@ -421,14 +448,24 @@ class PaletteManager:
             self.modified = True
         self._changed()
 
-    def save(self, name: str) -> bool:
+    def save(self, name: str, colors=None) -> bool:
         name = name.strip()[:40]
         if not name or name in PRESETS or name in (SCENE, AUTO):
             return False
+        if colors is not None and not _valid(colors):
+            return False
         with self._lock:
-            self.user_presets[name] = _rounded(self.base_colors())
+            base = np.clip(np.asarray(colors, np.float32), 0.0, 1.0) if colors is not None else self.base_colors()
+            self.user_presets[name] = _rounded(base)
             self.mode, self.preset, self.modified = "preset", name, False
             self.colors = np.asarray(self.user_presets[name], np.float32)
+            # Новая кастомная палитра сразу включается в пул текущей сцены.
+            if self.scene_name:
+                pool = self.active_candidates()
+                if name not in pool:
+                    self.scene_candidates[self.scene_name] = [*pool, name]
+            elif name not in self.auto_candidates:
+                self.auto_candidates.append(name)
         self._changed()
         return True
 
@@ -450,8 +487,14 @@ class PaletteManager:
                 self.auto_candidates.remove(name)
                 if not self.auto_candidates:
                     self.auto_candidates = list(PRESETS)
+            for sname in list(self.scene_candidates):
+                cleaned = [n for n in self.scene_candidates[sname] if n != name]
+                if cleaned:
+                    self.scene_candidates[sname] = cleaned
+                else:
+                    del self.scene_candidates[sname]
             if self.auto_current == name:
-                self.auto_current = self.auto_candidates[0]
+                self.auto_current = self.active_candidates()[0]
             if self.mode == "preset" and self.preset == name:
                 self.preset = DEFAULT_PRESET
                 if not self.modified:
@@ -464,13 +507,26 @@ class PaletteManager:
         self._changed()
 
     def set_candidates(self, names: list[str]) -> None:
-        """Какие пресеты участвуют в автовыборе (хотя бы один)."""
+        """Какие пресеты участвуют в автовыборе (для текущей сцены или глобально)."""
         with self._lock:
             names = [n for n in dict.fromkeys(names) if self._exists(n)]
             if not names:
                 return
-            self.auto_candidates = names
+            if self.scene_name:
+                self.scene_candidates[self.scene_name] = names
+            else:
+                self.auto_candidates = names
             if self.auto_current not in names:
+                self._auto_needs_pick = True
+        self._changed()
+
+    def reset_scene_candidates(self) -> None:
+        """Сбрасывает список участников автовыбора текущей сцены к её дефолту."""
+        with self._lock:
+            if not self.scene_name or self.scene_name not in self.scene_candidates:
+                return
+            del self.scene_candidates[self.scene_name]
+            if self.auto_current not in self.active_candidates():
                 self._auto_needs_pick = True
         self._changed()
 
@@ -486,6 +542,10 @@ class PaletteManager:
             points = self.examples.setdefault(name, [])
             points.append(example)
             del points[:-MAX_EXAMPLES]
+            if self.scene_name:
+                pool = self.active_candidates()
+                if name not in pool:
+                    self.scene_candidates[self.scene_name] = [*pool, name]
         self._changed()
         return True, f"Запомнил: «{name}» подходит к такой музыке (примеров: {len(points)})"
 
@@ -494,12 +554,24 @@ class PaletteManager:
             self.examples.pop(name, None)
         self._changed()
 
-    def set_scene_palette(self, name: str) -> None:
+    def set_scene_palette(self, name: str, scene: str = "", defaults: list[str] | None = None) -> None:
         with self._lock:
             name = name if self._exists(name) else DEFAULT_PRESET
-            if name == self.scene_palette:
+            clean_defaults = [n for n in (defaults or []) if self._exists(n)]
+            changed = (
+                name != self.scene_palette
+                or (scene and scene != self.scene_name)
+                or (defaults is not None and clean_defaults != self.scene_defaults)
+            )
+            if not changed:
                 return
             self.scene_palette = name
+            if scene:
+                self.scene_name = scene
+            if defaults is not None:
+                self.scene_defaults = clean_defaults
+            if self.mode == AUTO and self.auto_current not in self.active_candidates():
+                self._auto_needs_pick = True
         self._changed(persist=False)
 
     # ----- автовыбор -----
@@ -534,7 +606,7 @@ class PaletteManager:
             return False
 
     def _auto_switch(self, f: Features, reason: str, margin: float, force: bool = False) -> bool:
-        ranked = rank_presets(self._anchors(self.auto_candidates), mood_vector(f))
+        ranked = rank_presets(self._anchors(self.active_candidates()), mood_vector(f))
         best_distance, best = ranked[0]
         if not force:
             if best == self.auto_current:

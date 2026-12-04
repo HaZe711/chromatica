@@ -96,7 +96,8 @@ class Hub:
 def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
     """Шейдерные сцены: каждый .glsl в web/scenes.
 
-    Название берётся из строки `// title: ...`, родная палитра — из `// palette: ...`.
+    Название берётся из `// title: ...`, родная палитра — из `// palette: ...`,
+    необязательный список подходящих палитр — из `// palettes: ...`.
     """
     result = []
     for path in sorted(scenes_dir.glob("*.glsl")):
@@ -106,13 +107,15 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
             continue
         title = re.search(r"^//\s*title\s*:\s*(.+)$", source, re.MULTILINE)
         palette = re.search(r"^//\s*palette\s*:\s*(.+)$", source, re.MULTILINE)
-        result.append(
-            {
-                "name": path.stem,
-                "title": title.group(1).strip() if title else path.stem,
-                "palette": palette.group(1).strip() if palette else DEFAULT_PRESET,
-            }
-        )
+        palettes_line = re.search(r"^//\s*palettes\s*:\s*(.+)$", source, re.MULTILINE)
+        entry: dict = {
+            "name": path.stem,
+            "title": title.group(1).strip() if title else path.stem,
+            "palette": palette.group(1).strip() if palette else DEFAULT_PRESET,
+        }
+        if palettes_line:
+            entry["palettes"] = [p.strip() for p in palettes_line.group(1).split(",") if p.strip()]
+        result.append(entry)
     return result
 
 
@@ -280,14 +283,26 @@ def create_app(services: Services) -> web.Application:
         elif kind.startswith("screen_"):
             handle_screen(kind, command)
 
+    def sync_scene_palette(scene_name: str, fallback_palette: str = "") -> None:
+        info = next((s for s in list_scenes() if s["name"] == scene_name), None)
+        if info is not None:
+            palettes.set_scene_palette(
+                fallback_palette or info["palette"],
+                scene=scene_name,
+                defaults=info.get("palettes", []),
+            )
+        elif fallback_palette:
+            palettes.set_scene_palette(fallback_palette, scene=scene_name, defaults=[])
+
     def handle_palette(kind: str, command: dict) -> None:
         if kind == "palette_select":
             palettes.select(str(command["name"]))
         elif kind == "palette_color":
             palettes.set_color(int(command["index"]), [float(c) for c in command["color"]])
         elif kind == "palette_save":
-            if not palettes.save(str(command["name"])):
-                hub.send({"type": "palette_error", "message": "Такое имя занято встроенным пресетом"})
+            colors = [[float(v) for v in c] for c in command["colors"]] if "colors" in command else None
+            if not palettes.save(str(command["name"]), colors=colors):
+                hub.send({"type": "palette_error", "message": "Такое имя занято встроенным пресетом или пустое"})
         elif kind == "palette_reset":
             palettes.reset()
         elif kind == "palette_delete":
@@ -296,20 +311,31 @@ def create_app(services: Services) -> web.Application:
             palettes.set_adaptive(bool(command["enabled"]))
         elif kind == "palette_candidates":
             palettes.set_candidates([str(name) for name in command["names"]])
+        elif kind == "palette_reset_candidates":
+            palettes.reset_scene_candidates()
         elif kind == "palette_learn":
             ok, message = palettes.learn()
             hub.send({"type": "palette_error" if not ok else "palette_note", "message": message})
         elif kind == "palette_forget":
             palettes.forget(str(command["name"]))
         elif kind == "scene_palette":
-            palettes.set_scene_palette(str(command["name"]))
+            scene_name = str(command.get("scene", ""))
+            if scene_name:
+                sync_scene_palette(scene_name, str(command.get("name", "")))
+            else:
+                palettes.set_scene_palette(str(command["name"]))
 
     def handle_screen(kind: str, command: dict) -> None:
         if kind in ("screen_scene", "screen_report"):
-            if not screen.show(str(command["name"])):
+            name = str(command["name"])
+            if not screen.show(name):
+                sync_scene_palette(name)
                 return
+            sync_scene_palette(name)
         elif kind == "screen_next":
             screen.next_scene()
+            if screen.current:
+                sync_scene_palette(screen.current)
         elif kind == "screen_auto":
             if command.get("mode") in SCREEN_MODES:
                 screen.mode = command["mode"]
@@ -323,6 +349,8 @@ def create_app(services: Services) -> web.Application:
         while True:
             await asyncio.sleep(1.0)
             if screen.tick(services.engine.features):
+                if screen.current:
+                    sync_scene_palette(screen.current)
                 hub.send(screen.state())
 
     async def on_startup(app: web.Application) -> None:

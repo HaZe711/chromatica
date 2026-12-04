@@ -269,3 +269,31 @@ def test_silence_is_not_learned():
     for _ in range(20 * 30):
         manager.update(frame(level=0.0, energy=0.3), 1 / 30)
     assert not manager.learn()[0]
+
+
+def test_per_scene_candidates_and_custom_palette_auto_inclusion():
+    manager = PaletteManager()
+    manager.set_scene_palette("Океан", scene="ripples", defaults=["Океан", "Полночь", "Аврора"])
+    assert manager.active_candidates() == ["Океан", "Полночь", "Аврора"]
+
+    # Автовыбор ограничен пулом сцены и не выбирает «Лаву» даже на роке.
+    manager.select(AUTO)
+    rock = frame(level=0.8, energy=0.85, punch=0.75, density=0.55, brightness=0.20)
+    manager.update(rock, 1 / 30)
+    assert manager.auto_current in {"Океан", "Полночь", "Аврора"}
+
+    # Новая кастомная палитра сразу добавляется в пул текущей сцены.
+    manager.set_color(0, [0.1, 0.2, 0.9])
+    assert manager.save("Моя ночь")
+    assert "Моя ночь" in manager.active_candidates()
+    assert manager.state()["scene_custom_candidates"] is True
+
+    # Персональный список сохраняется и восстанавливается из настроек.
+    restored = PaletteManager(manager.to_settings())
+    restored.set_scene_palette("Океан", scene="ripples", defaults=["Океан", "Полночь", "Аврора"])
+    assert "Моя ночь" in restored.active_candidates()
+
+    # Сброс возвращает дефолт сцены.
+    restored.reset_scene_candidates()
+    assert restored.active_candidates() == ["Океан", "Полночь", "Аврора"]
+    assert restored.state()["scene_custom_candidates"] is False

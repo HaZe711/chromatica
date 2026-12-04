@@ -7,6 +7,7 @@
 
 import { createPaletteUI } from "/static/palette-ui.js";
 import { createImageScene } from "/static/image-scene.js";
+import { createScreenUI, setRangeFill } from "/static/ui.js";
 
 const SPECTRUM_BINS = 64;
 const HISTORY_ROWS = 256;   // история спектра: строка на каждые 1/60 с, ~4.3 с
@@ -86,6 +87,31 @@ float perFrameAmount(float x) { return x * uDelta * 60.0; }
 
 // Цвет общей палитры: t по кругу, опорный цвет k стоит в t = k / 6.
 vec3 pal(float t) { return texture(uPaletteLut, vec2(t + 0.5 / ${LUT_SIZE}.0, 0.5)).rgb; }
+
+// Самый тёмный цвет палитры (приглушается, если вся палитра светлая — для глубины воды, неба и теней).
+vec3 palDark() {
+  vec3 best = uColors[0];
+  float bestL = dot(best, vec3(0.2126, 0.7152, 0.0722));
+  for (int i = 1; i < 6; i++) {
+    float l = dot(uColors[i], vec3(0.2126, 0.7152, 0.0722));
+    if (l < bestL) { bestL = l; best = uColors[i]; }
+  }
+  return best * min(1.0, 0.28 / max(bestL, 0.08));
+}
+
+// Самый яркий и выразительный акцент палитры (для бликов, каустики и искр).
+vec3 palBright() {
+  vec3 best = uColors[0];
+  float bestS = -1.0;
+  for (int i = 0; i < 6; i++) {
+    vec3 c = uColors[i];
+    float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float score = l * 0.5 + (mx > 1e-4 ? (mx - mn) / mx : 0.0) * 0.5;
+    if (score > bestS) { bestS = score; best = c; }
+  }
+  return best;
+}
 
 vec3 palette(float t, vec3 a, vec3 b, vec3 c, vec3 d) { return a + b * cos(TAU * (c * t + d)); }
 vec3 rainbow(float t) { return palette(t, vec3(0.5), vec3(0.5), vec3(1.0), vec3(0.0, 0.33, 0.67)); }
@@ -420,7 +446,10 @@ function setPalette(lut, colors) {
   gl.bindTexture(gl.TEXTURE_2D, paletteTexture);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, LUT_SIZE, 1, 0, gl.RGBA, gl.FLOAT, data);
   palette.colors = new Float32Array(colors.flat());
+  screenUI?.setLivePalette(colors);
 }
+
+let screenUI = null;
 
 // Пока ядро не прислало палитру — радуга.
 (() => {
@@ -565,9 +594,14 @@ function connect() {
   socket.onclose = () => { audio.connected = false; setTimeout(connect, 1000); };
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    if (message.type === "hello") return screenUI.setHello(message);
     if (message.type === "palette") setPalette(message.lut, message.colors);
+    if (message.type === "palette_state") screenUI.setPaletteState(message);
     if (paletteUI.handle(message)) return;
-    if (message.type === "screen") return followScreen(message.current);
+    if (message.type === "screen") {
+      screenUI.setScreenState(message);
+      return followScreen(message.current);
+    }
     if (message.type !== "frame") return;
     const f = message.features;
     for (const k of [...KEYS, ...MOOD]) audio.target[k] = f[k] ?? 0;
@@ -609,15 +643,20 @@ const ui = {
   stats: document.getElementById("stats"),
   error: document.getElementById("error"),
   params: document.getElementById("params"),
-  paletteBox: document.getElementById("palette-box"),
 };
 
 const paletteUI = createPaletteUI(document.getElementById("palette"), send);
-ui.paletteBox.addEventListener("toggle", () => {
-  paletteUI.draw();  // canvas был скрыт и не знал свой размер
-  try { localStorage.setItem("chromatica.paletteOpen", ui.paletteBox.open ? "1" : ""); } catch {}
+screenUI = createScreenUI({
+  send,
+  paletteUI,
+  onSelectScene: (name) => {
+    const index = scenes.list.findIndex((s) => s.name === name);
+    if (index >= 0) loadScene(index);
+  },
+  onStepScene: (delta) => loadScene(scenes.index + delta),
+  onToggleFullscreen: () => toggleFullscreen(),
+  onResetParams: () => resetCurrentParams(),
 });
-try { ui.paletteBox.open = localStorage.getItem("chromatica.paletteOpen") === "1"; } catch {}
 
 const scenes = { list: [], index: 0, current: null };
 
@@ -685,7 +724,9 @@ function showError(text) {
 }
 
 function reportScenePalette() {
-  if (scenes.current && scenes.current.name !== "image") send({ type: "scene_palette", name: scenes.current.meta.palette });
+  if (scenes.current && scenes.current.name !== "image") {
+    send({ type: "scene_palette", name: scenes.current.meta.palette, scene: scenes.current.name });
+  }
 }
 
 function buildParticles(meta, prelude, source, previous) {
@@ -750,8 +791,20 @@ function buildScene(name, source) {
   const signature = JSON.stringify(params);
   if (previous?.name !== name || previous?.paramsSignature !== signature) buildParamControls(scenes.current);
   scenes.current.paramsSignature = signature;
+  screenUI.setCurrentScene(name, meta.title || name, params.length > 0, previous !== null && previous.name !== name);
   showError("");
   reportScenePalette();
+}
+
+function resetCurrentParams() {
+  const scene = scenes.current;
+  if (!scene) return;
+  for (const p of scene.params) {
+    scene.values[p.name] = p.value;
+    if (p.auto) scene.auto[p.name] = false;
+  }
+  saveParamState(scene);
+  buildParamControls(scene);
 }
 
 function buildParamControls(scene) {
@@ -766,14 +819,17 @@ function buildParamControls(scene) {
       scenes.current.values[p.name] = Number(input.value);
       saveParamState(scenes.current);
       value.textContent = Number(input.value).toFixed(2);
+      setRangeFill(input);
     };
     label.ondblclick = () => { input.value = p.value; input.oninput(); };
     value.textContent = Number(input.value).toFixed(2);
+    setRangeFill(input);
 
     const row = document.createElement("div");
     row.className = "param";
     row.dataset.name = p.name;
     const autoButton = document.createElement("button");
+    autoButton.type = "button";
     autoButton.className = "auto";
     autoButton.textContent = "авто";
     if (p.auto) {
@@ -788,7 +844,10 @@ function buildParamControls(scene) {
     } else {
       autoButton.hidden = true;
     }
-    row.append(label, input, value, autoButton);
+    const head = document.createElement("div");
+    head.className = "param-head";
+    head.append(label, value, autoButton);
+    row.append(head, input);
     return row;
   }));
   syncAutoControls();
@@ -807,6 +866,7 @@ function syncAutoControls() {
     if (on) {
       input.value = scene.values[name];
       row.querySelector(".value").textContent = scene.values[name].toFixed(2);
+      setRangeFill(input);
     }
   }
 }
@@ -862,7 +922,7 @@ async function watchScene() {
 // Сцены подхватываются на лету, а код самого экрана — нет: если поменялся
 // какой-то из его скриптов, страница перезагружается, иначе новые сцены
 // работали бы на старом движке.
-const CODE_FILES = ["/static/visual.js", "/static/image-scene.js", "/static/image-tools.js", "/static/palette-ui.js"];
+const CODE_FILES = ["/static/visual.js", "/static/ui.js", "/static/visual.css", "/static/palette-ui.css", "/static/image-scene.js", "/static/image-tools.js", "/static/palette-ui.js"];
 const codeVersions = new Map();
 
 async function watchCode() {
@@ -882,6 +942,7 @@ async function init() {
   watchCode();
   const response = await fetch("/api/scenes");
   scenes.list = await response.json();
+  screenUI.setScenes(scenes.list);
   let saved = serverScene || location.hash.slice(1);
   if (!saved) try { saved = localStorage.getItem("chromatica.scene") || ""; } catch {}
   const index = Math.max(0, scenes.list.findIndex((s) => s.name === saved));
@@ -1012,25 +1073,25 @@ function frame(now) {
   draw(null);
 
   ui.stats.textContent = `${fps.toFixed(0)} fps · ${canvas.width}×${canvas.height}` +
-    (audio.connected ? "" : " · нет связи с ядром") + (floatTargets ? "" : " · без HDR");
+    (audio.connected ? "" : " · нет связи") + (floatTargets ? "" : " · без HDR");
+  screenUI.updateMeter(v, audio.connected);
   requestAnimationFrame(frame);
 }
 
 // ---------- управление ----------
 
-let hudDisabled = false;  // H: подсказка не появляется, кроме как с ошибкой
+let hudDisabled = false;  // H: док не появляется, кроме как с ошибкой
 let idleTimer = 0;
 
 function showHud() {
   document.body.classList.remove("idle");
-  ui.hud.classList.toggle("hidden", hudDisabled && ui.error.hidden);
+  ui.hud.classList.toggle("hidden", hudDisabled && !screenUI.hasOpenPanel && ui.error.hidden);
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    // Не прячем подсказку из-под курсора и пока в ней что-то в фокусе (например, открыт выбор цвета).
-    if (ui.hud.matches(":hover") || ui.hud.contains(document.activeElement)) return showHud();
+    if (screenUI.hasOpenPanel || screenUI.isPointerInside()) return showHud();
     if (ui.error.hidden) ui.hud.classList.add("hidden");
     document.body.classList.add("idle");
-  }, 2500);
+  }, 2400);
 }
 
 function toggleFullscreen() {
@@ -1042,13 +1103,34 @@ window.addEventListener("mousemove", showHud);
 window.addEventListener("keydown", (event) => {
   if (event.target.closest?.("input, select, textarea")) return;  // стрелки двигают ползунок, а не сцену
   // event.code — физическая клавиша, поэтому работает и на русской раскладке.
-  if (event.code === "ArrowRight") loadScene(scenes.index + 1);
-  else if (event.code === "ArrowLeft") loadScene(scenes.index - 1);
-  else if (event.code === "KeyF") toggleFullscreen();
-  else if (event.code === "KeyH") hudDisabled = !hudDisabled;
-  else return;
+  if (event.code === "ArrowRight") { loadScene(scenes.index + 1); return; }
+  if (event.code === "ArrowLeft") { loadScene(scenes.index - 1); return; }
+  if (event.code === "KeyF") toggleFullscreen();
+  else if (event.code === "KeyH") {
+    hudDisabled = !hudDisabled;
+    if (hudDisabled) screenUI.closePanels();
+  } else if (event.code === "Escape") {
+    screenUI.closePanels();
+  } else if (event.code === "KeyS") {
+    hudDisabled = false;
+    screenUI.openPanel("scenes");
+  } else if (event.code === "KeyC") {
+    hudDisabled = false;
+    screenUI.openPanel("palette");
+  } else if (event.code === "KeyT") {
+    hudDisabled = false;
+    screenUI.openPanel("tune");
+  } else if (event.code === "KeyI") {
+    hudDisabled = false;
+    screenUI.openPanel("images");
+  } else if (event.code === "Space") {
+    event.preventDefault();
+    if (screenUI.hasOpenPanel) screenUI.closePanels();
+    else { hudDisabled = false; screenUI.openPanel("scenes"); }
+  } else return;
   showHud();
 });
+canvas.addEventListener("click", () => { if (screenUI.hasOpenPanel) screenUI.closePanels(); });
 canvas.addEventListener("dblclick", toggleFullscreen);
 
 connect();

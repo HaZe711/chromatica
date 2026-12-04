@@ -10,20 +10,146 @@
 </head>
 <body>
   <canvas id="screen"></canvas>
-  <div id="image-note" role="status" hidden style="position:fixed;inset:45% 10% auto;text-align:center;color:#c7ccd8;font:16px system-ui;pointer-events:none"></div>
-  <div id="hud" class="hud">
-    <div class="row">
-      <span id="scene-title" class="title"></span>
-      <span id="stats" class="muted"></span>
+  <div id="image-note" class="image-note" role="status" hidden></div>
+  <pre id="error" class="error-banner" hidden></pre>
+
+  <!-- Краткая подпись при смене сцены, когда интерфейс скрыт -->
+  <div id="scene-toast" class="scene-toast" aria-live="polite">
+    <span id="scene-toast-title"></span>
+    <span class="scene-toast-bar"></span>
+  </div>
+
+  <!-- Выдвижные стеклянные панели -->
+  <section id="panel-scenes" class="glass-panel panel-center" hidden aria-label="Сцены">
+    <div class="panel-head">
+      <div class="panel-title-wrap">
+        <h2>Сцены</h2>
+        <span id="scenes-count" class="badge-muted"></span>
+      </div>
+      <div class="auto-switch">
+        <span class="micro-label">Автосмена</span>
+        <div id="auto-mode" class="seg">
+          <button type="button" data-mode="off">Выкл</button>
+          <button type="button" data-mode="timer">Таймер</button>
+          <button type="button" data-mode="section" title="Переключать сцену, когда в музыке начинается новая часть">По частям</button>
+        </div>
+        <select id="auto-interval" class="glass-select" aria-label="Интервал автосмены" hidden>
+          <option value="30">30 с</option>
+          <option value="60">1 мин</option>
+          <option value="120">2 мин</option>
+          <option value="300">5 мин</option>
+          <option value="600">10 мин</option>
+        </select>
+      </div>
+    </div>
+    <div id="scene-grid" class="scene-grid"></div>
+  </section>
+
+  <section id="panel-palette" class="glass-panel panel-center panel-palette" hidden aria-label="Палитра">
+    <div class="panel-head">
+      <h2>Палитра</h2>
+      <button type="button" class="icon-close" data-close aria-label="Закрыть"></button>
+    </div>
+    <div id="palette"></div>
+  </section>
+
+  <aside id="panel-tune" class="glass-panel panel-drawer" hidden aria-label="Параметры сцены">
+    <div class="panel-head">
+      <div class="panel-title-wrap">
+        <h2 id="tune-title">Настройки</h2>
+      </div>
+      <div class="head-actions">
+        <button type="button" id="params-reset" class="ghost-btn" title="Вернуть все параметры сцены к исходным">Сбросить</button>
+        <button type="button" class="icon-close" data-close aria-label="Закрыть"></button>
+      </div>
     </div>
     <div id="params" class="params"></div>
-    <details id="palette-box" class="palette-box">
-      <summary>Палитра</summary>
-      <div id="palette"></div>
-    </details>
-    <div class="muted">← → сцена · F или двойной клик — полный экран · H — не показывать подсказку</div>
-    <pre id="error" class="error" hidden></pre>
-  </div>
+    <div id="params-empty" class="empty-note" hidden>У этой сцены нет дополнительных параметров.</div>
+    <div class="drawer-foot">
+      <div id="stats" class="stats"></div>
+      <div id="audio-device" class="stats-sub"></div>
+      <div class="keys-hint">
+        <kbd>←</kbd><kbd>→</kbd> сцены · <kbd>F</kbd> экран · <kbd>H</kbd> скрыть · <kbd>Space</kbd> меню
+      </div>
+    </div>
+  </aside>
+
+  <section id="panel-images" class="glass-panel panel-center panel-images" hidden aria-label="Изображения">
+    <div class="panel-head">
+      <div class="panel-title-wrap">
+        <h2>Коллекция изображений</h2>
+        <span id="images-count" class="badge-muted"></span>
+      </div>
+      <div class="head-actions">
+        <label class="accent-btn upload-btn">
+          <input id="image-picker" type="file" multiple accept="image/jpeg,image/png,image/webp" hidden>
+          <span>+ Добавить</span>
+        </label>
+        <button type="button" class="icon-close" data-close aria-label="Закрыть"></button>
+      </div>
+    </div>
+    <div id="image-dropzone" class="image-dropzone">
+      <p id="image-status" class="image-status" role="status" aria-live="polite">Перетащите сюда JPEG, PNG или WebP (до 24 картинок) для сцены «Изображение».</p>
+      <div id="image-gallery" class="image-gallery"></div>
+    </div>
+    <div class="image-controls">
+      <label class="img-ctrl">
+        <span>Кадр</span>
+        <select id="img-fit" class="glass-select">
+          <option value="0">Заполнить экран</option>
+          <option value="1">Показать целиком</option>
+        </select>
+      </label>
+      <label class="img-ctrl">
+        <span>Фокус X</span>
+        <input id="img-focus-x" type="range" min="0" max="1" step="0.01">
+      </label>
+      <label class="img-ctrl">
+        <span>Фокус Y</span>
+        <input id="img-focus-y" type="range" min="0" max="1" step="0.01">
+      </label>
+      <label class="img-ctrl">
+        <span>Слайдшоу</span>
+        <select id="img-interval" class="glass-select">
+          <option value="0">Не менять</option>
+          <option value="10">Каждые 10 с</option>
+          <option value="15">Каждые 15 с</option>
+          <option value="30">Каждые 30 с</option>
+          <option value="60">Каждую минуту</option>
+          <option value="120">Каждые 2 мин</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <!-- Нижний плавающий док -->
+  <nav id="hud" class="dock" aria-label="Управление визуализацией">
+    <div id="audio-meter" class="audio-meter" title="Сигнал звука">
+      <i></i><i></i><i></i><i></i>
+    </div>
+
+    <div class="dock-nav">
+      <button type="button" id="btn-prev" class="dock-icon" title="Предыдущая сцена (←)" aria-label="Предыдущая сцена"></button>
+      <button type="button" id="btn-scenes" class="scene-pill" title="Выбрать сцену (S)">
+        <span id="scene-title" class="scene-pill-title"></span>
+        <span id="auto-dot" class="auto-dot" hidden title="Автосмена включена"></span>
+        <span class="chevron" aria-hidden="true"></span>
+      </button>
+      <button type="button" id="btn-next" class="dock-icon" title="Следующая сцена (→)" aria-label="Следующая сцена"></button>
+    </div>
+
+    <span class="dock-sep" aria-hidden="true"></span>
+
+    <div class="dock-actions">
+      <button type="button" id="btn-palette" class="palette-pill" title="Палитра (C)" aria-label="Палитра">
+        <span class="palette-pill-swatch"></span>
+      </button>
+      <button type="button" id="btn-tune" class="dock-icon" title="Параметры сцены (T)" aria-label="Параметры сцены"></button>
+      <button type="button" id="btn-images" class="dock-icon" title="Коллекция изображений (I)" aria-label="Коллекция изображений"></button>
+      <button type="button" id="btn-fs" class="dock-icon" title="Полный экран (F)" aria-label="Полный экран"></button>
+    </div>
+  </nav>
+
   <script type="module" src="/static/visual.js"></script>
 </body>
 </html>
