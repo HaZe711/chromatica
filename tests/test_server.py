@@ -1,4 +1,21 @@
-from chromatica.server import WEB_DIR, list_scenes
+from chromatica.analysis.clock import ClockState
+from chromatica.analysis.features import Features
+from chromatica.server import WEB_DIR, Screen, list_scenes
+from chromatica.settings import Settings
+
+
+def test_screen_changes_on_timer_and_on_new_section(tmp_path):
+    screen = Screen(Settings(tmp_path / "settings.json"))
+    screen.show("nebula")
+    features = Features.silent(64)
+    screen.mode = "timer"
+    screen.interval = 0.0
+    assert screen.tick(features) and screen.current != "nebula"
+    screen.mode = "section"
+    screen.tick(features.with_clock(ClockState(section=0)))
+    screen.changed_at -= 100.0
+    before = screen.current
+    assert screen.tick(features.with_clock(ClockState(section=1))) and screen.current != before
 
 
 def test_bundled_scenes_have_titles():

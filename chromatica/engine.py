@@ -33,9 +33,6 @@ class Engine:
         self.n_mels = n_mels
         self.features = Features.silent(n_mels)
         self.features_at = time.perf_counter()  # когда посчитан последний снимок
-        # Источник точных часов (трек с офлайн-анализом в плеере): объект с
-        # clock_state() -> ClockState | None. Пока он есть, его часы идут в признаки.
-        self.reference = None
         self._blocks: queue.Queue[np.ndarray] = queue.Queue(maxsize=256)
         self._running = False
         self._thread: threading.Thread | None = None
@@ -72,11 +69,7 @@ class Engine:
                 block = silence  # нет данных = тишина, иначе признаки «замёрзнут»
             pending = np.concatenate((pending, block))
             while pending.size >= hop:
-                features = self._analyzer.process(pending[:hop])
-                reference = self.reference
-                if reference is not None and (clock := reference.clock_state()) is not None:
-                    features = features.with_clock(clock)
-                self.features = features
+                self.features = self._analyzer.process(pending[:hop])
                 self.features_at = time.perf_counter()
                 pending = pending[hop:]
 

@@ -1,6 +1,5 @@
-// Интерфейс общей палитры: выбор пресета, живой градиент, шесть цветов,
+// Интерфейс палитры: выбор пресета, живой градиент, шесть цветов,
 // «Сохранить как пресет», «Вернуть к исходному», «Удалить», адаптивность.
-// Один и тот же блок стоит на пульте и на экране визуализации.
 
 const SCENE = "__scene__";
 const AUTO = "__auto__";
@@ -10,7 +9,7 @@ export const toHex = (rgb) =>
 const fromHex = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 
 const MARKUP = `
-  <canvas class="pal-live" title="Текущая палитра — то, что сейчас видят ленты и экран"></canvas>
+  <canvas class="pal-live" title="Текущая палитра — то, что сейчас видит экран"></canvas>
   <div class="pal-controls">
     <select class="pal-preset" title="Пресет палитры"></select>
     <div class="pal-swatches"></div>

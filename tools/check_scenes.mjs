@@ -1,6 +1,6 @@
 // Real WebGL smoke check using Edge/Chrome, without npm dependencies.
 // node tools/check_scenes.mjs [output-directory]
-// Uses synthetic audio and a private HTTP server; never connects to WLED.
+// Uses synthetic audio and a private HTTP server.
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { spawn, execFileSync } from 'node:child_process';
@@ -125,11 +125,9 @@ try {
     await sleep(100);
   }
   const results = [];
-  // Exercise the actual file picker, normalization, image API and gallery before GPU tests.
+  // Exercise normalization and image API before GPU tests.
   await evaluate(`(async()=>{
-    const {imagePanel}=await import('/static/pages/image-panel.js');
-    const panel=imagePanel(); panel.id='test-image-panel'; document.body.append(panel);
-    const transfer=new DataTransfer();
+    const {prepareImage, imageAPI}=await import('/static/image-tools.js');
     for(let n=0;n<2;n++) {
       const c=document.createElement('canvas'); c.width=n?480:960; c.height=n?800:540;
       const x=c.getContext('2d');
@@ -139,16 +137,9 @@ try {
       x.fillStyle='#f8e5ba'; x.beginPath(); x.arc(c.width*0.7,c.height*0.25,c.width*0.12,0,Math.PI*2); x.fill();
       for(let k=0;k<10;k++){x.fillStyle=k%2?'#18333b':'#295267';x.fillRect(k*c.width/10,c.height*(0.5+0.2*Math.sin(k)),c.width/12,c.height);}
       const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
-      transfer.items.add(new File([blob],n?'portrait.png':'landscape.png',{type:'image/png'}));
+      await imageAPI('POST', await prepareImage(new File([blob],n?'portrait.png':'landscape.png',{type:'image/png'})));
     }
-    const picker=panel.querySelector('input[type=file]'); picker.files=transfer.files; picker.dispatchEvent(new Event('change'));
   })()`);
-  for(let i=0;i<100;i++) {
-    if(await evaluate(`document.querySelectorAll('#test-image-panel .image-card').length===2`)) break;
-    await sleep(100);
-  }
-  if(!await evaluate(`document.querySelectorAll('#test-image-panel .image-card').length===2`)) throw new Error('Image picker upload failed');
-  await evaluate(`document.getElementById('test-image-panel').hidden=true`);
   for (const scene of process.env.IMAGE_ONLY ? catalog.filter(s=>s.name==='image') : catalog) {
     for (const level of [0, 0.65]) {
       const loaded = await evaluate(`sceneCheck.load(${JSON.stringify(scene.name)}, ${JSON.stringify(scene.lut)}, ${JSON.stringify(scene.colors)}, ${level})`);
@@ -182,33 +173,20 @@ try {
     for(let i=0;i<200;i++) { await evaluate('sceneCheck.step()'); if(await evaluate(`(${predicate})(sceneCheck.imageStatus())`)) return; await sleep(100); }
     throw new Error('Image state timeout: '+JSON.stringify(await evaluate('sceneCheck.imageStatus()'))+' API: '+JSON.stringify(await evaluate('(async()=>({now:Date.now()/1000,state:await(await fetch("/api/images")).json(),stats:sceneCheck.status(),trace:globalThis.imageTrace}))()'))+' exceptions: '+JSON.stringify(errors));
   };
-  for(let mode=0;mode<4;mode++) {
-    await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); await imageAPI('PATCH',{effect:${mode},strength:1,preserve:0.15});})()`);
-    await waitImage(`s=>s.uImageReady===1 && s.imageEffect===${mode} && s.imageStrength===1 && !s.message`);
-    await advance(500);
-    const status=await evaluate('sceneCheck.status()');
-    if(status.error || status.gl) throw new Error('Image mode '+mode+': '+JSON.stringify(status));
-    const shot=await call('Page.captureScreenshot',{format:'png'});
-    await writeFile(path.join(output,`image-mode-${mode}.png`),Buffer.from(shot.data,'base64'));
-  }
-  await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); await imageAPI('PATCH',{selected:s.items[1].id,fit:1,preserve:1});})()`);
+  await waitImage('s=>s.uImageReady===1 && !s.message');
+  await advance(500);
+  const imgStatus=await evaluate('sceneCheck.status()');
+  if(imgStatus.error || imgStatus.gl) throw new Error('Image scene: '+JSON.stringify(imgStatus));
+  await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); await imageAPI('PATCH',{selected:s.items[1].id,fit:1});})()`);
   await waitImage('s=>s.uImageReady===1 && s.uImageAspect<1 && s.uImageMix===1 && s.imageFit===1');
   await writeFile(path.join(output,'image-portrait.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
   // Timer advances without a second screen issuing commands.
   await evaluate(`globalThis.imageTrace=[]; setInterval(()=>{const s=sceneCheck.imageStatus();imageTrace.push([Date.now()/1000,s.uImageAspect,s.uImageMix,s.message]);if(imageTrace.length>50)imageTrace.shift()},500)`);
   await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); await imageAPI('PATCH',{interval:10});})()`);
   await waitImage('s=>s.uImageAspect>1 && s.uImageMix===1');
-  await evaluate(`(async()=>{
-    const css=document.createElement('link');css.rel='stylesheet';css.href='/static/style.css';
-    await new Promise(resolve=>{css.onload=resolve;document.head.append(css)});
-    const p=document.getElementById('test-image-panel');p.hidden=false;
-    p.style.cssText='position:fixed;inset:16px;z-index:50;overflow:auto;background:var(--panel);padding:24px';
-  })()`);
-  await writeFile(path.join(output,'image-gallery.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
-  await evaluate(`document.getElementById('test-image-panel').hidden=true`);
   await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); for(const i of s.items) await imageAPI('DELETE',undefined,i.id);})()`);
   await waitImage('s=>s.uImageReady===0 && s.message.includes("Добавьте")');
-  console.log('Image picker, 4 effects, portrait fit, slideshow and empty collection: OK');
+  console.log('Image upload, portrait fit, slideshow and empty collection: OK');
   if (errors.length) throw new Error(JSON.stringify(errors));
   await writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
   console.log(`Checked ${process.env.IMAGE_ONLY ? 1 : catalog.length} scenes; screenshots: ${output}`);

@@ -1046,7 +1046,6 @@ window.addEventListener("keydown", (event) => {
   else if (event.code === "ArrowLeft") loadScene(scenes.index - 1);
   else if (event.code === "KeyF") toggleFullscreen();
   else if (event.code === "KeyH") hudDisabled = !hudDisabled;
-  else if (event.code === "KeyP") location.href = "/";
   else return;
   showHud();
 });

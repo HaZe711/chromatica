@@ -121,7 +121,7 @@ export function createImageScene(gl, emptyTexture) {
     polling=true;
     try {
       state=await imageAPI();
-      if(!state.items.length) message='Добавьте изображение на вкладке «Экран» в пульте.';
+      if(!state.items.length) message='Добавьте изображение в коллекцию.';
       else if(message.startsWith('Нет связи')) message='';
     }
     catch { message='Нет связи с коллекцией изображений. Проверьте, запущено ли приложение.'; }
