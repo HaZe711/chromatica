@@ -561,7 +561,9 @@ vec3 heroRockShadedNormal(vec3 lp, float rad, float seed, out float ao, out floa
     return n;
 }
 
-// 2D XZ DDA для ближних детальных 3D-астероидов (0 траты шагов на ось Y -> дальность до 33!).
+// 3D DDA для ближних детальных 3D-астероидов:
+// вблизи пояс выше экрана камеры (+-4.4) для полного эффекта погружения при минимальной высоте,
+// а на дистанции «ореол» мягко сходит на нет и остаётся ровная плоскость кольца!
 vec4 traceHeroRocks(vec3 ro, vec3 rd, vec3 sunDir, float orbitAng, float t, float maxDist, out float hitT) {
     hitT = maxDist;
     mat2 rOrb = rot(orbitAng);
@@ -569,109 +571,120 @@ vec4 traceHeroRocks(vec3 ro, vec3 rd, vec3 sunDir, float orbitAng, float t, floa
     vec3 lro = ro; lro.xz = rOrb * lro.xz;
     vec3 lrd = rd; lrd.xz = rOrb * lrd.xz;
 
-    // Полноценная 3D-толщина пояса вблизи (камни пролетают и ниже, и на уровне, и выше камеры),
-    // а по мере удаления перспектива и естественное сужение «ореола» сводят его в тонкую плоскость кольца!
-    float beltH = 1.75;
+    // Асимметричная толщина пояса: верхняя кромка +2.45 (при подъёме камера выходит НАД поясом),
+    // а вниз пояс уходит глубоко до -4.20, чтобы внизу экрана не было «дна» и сохранялось погружение!
+    float yTop =  2.45;
+    float yBot = -4.20;
     float tMin = 1.05;
     float tMax = min(maxDist, 36.0);
     if (abs(lrd.y) > 1e-4) {
-        float t1 = (-beltH - lro.y) / lrd.y;
-        float t2 = ( beltH - lro.y) / lrd.y;
+        float t1 = (yBot - lro.y) / lrd.y;
+        float t2 = (yTop - lro.y) / lrd.y;
         tMin = max(tMin, min(t1, t2));
         tMax = min(tMax, max(t1, t2));
-    } else if (abs(lro.y) > beltH) return vec4(0.0);
+    } else if (lro.y < yBot || lro.y > yTop) return vec4(0.0);
     if (tMin >= tMax) return vec4(0.0);
 
-    const float C = 2.05;
-    vec2 startXZ = lro.xz + lrd.xz * tMin;
-    vec2 cell = floor(startXZ / C);
-    vec2 stepDir = sign(lrd.xz);
-    vec2 tDelta = C / (abs(lrd.xz) + 1e-5);
-    vec2 nextBound = (cell + step(vec2(0.0), lrd.xz)) * C;
-    vec2 tNext = tMin + (nextBound - startXZ) / (lrd.xz + sign(lrd.xz) * 1e-6);
+    const float C = 2.15;
+    vec3 startPos = lro + lrd * tMin;
+    vec3 cell = floor(startPos / C);
+    vec3 stepDir = sign(lrd);
+    vec3 safeRd = vec3(
+        abs(lrd.x) < 1e-5 ? 1e-5 : lrd.x,
+        abs(lrd.y) < 1e-5 ? 1e-5 : lrd.y,
+        abs(lrd.z) < 1e-5 ? 1e-5 : lrd.z
+    );
+    vec3 tDelta = C / abs(safeRd);
+    vec3 nextBound = (cell + step(vec3(0.0), lrd)) * C;
+    vec3 tNext = tMin + (nextBound - startPos) / safeRd;
 
     bool found = false;
     vec3 bestLp = vec3(0.0);
     float bestRad = 0.0, bestSeed = 0.0, bestSp1 = 0.0, bestSp2 = 0.0, bestIce = 0.0;
 
-    for (int i = 0; i < 28; i++) {
-        float tCellEnd = min(tNext.x, tNext.y);
-        vec2 approxXZ = (cell + 0.5) * C;
-        float rCell = length(approxXZ);
+    for (int i = 0; i < 34; i++) {
+        vec3 approxCtr = (cell + 0.5) * C;
+        float rCell = length(approxCtr.xz);
         float env = ringEnvelope(rCell);
 
-        if (env > 0.06) {
-            // Привязываем плотность 3D-глыб к тем же полосам колец!
+        if (approxCtr.y > yBot - C * 0.5 && approxCtr.y < yTop + C * 0.5 && env > 0.06) {
+            // Привязываем плотность 3D-глыб к полосам колец + асимметричный вертикальный профиль
+            // (сверху чёткая кромка, вниз пояс остаётся плотным и глубоким).
             vec2 fb = ringFineBands(rCell, 0.008);
-            float localDensity = env * (0.45 + 0.65 * fb.x);
-            float rnd = hash12(cell + 17.3);
-            float occThresh = clamp(1.0 - 0.72 * asteroids * localDensity, 0.10, 0.99);
+            float hApprox = approxCtr.y >= 0.0
+                ? clamp(approxCtr.y / yTop, 0.0, 1.0)
+                : clamp(-approxCtr.y / (-yBot), 0.0, 1.0);
+            float falloffK = approxCtr.y >= 0.0 ? 1.45 : 1.12;
+            float vertDens = exp(-pow(hApprox * falloffK, 2.0));
+            float localDensity = env * (0.45 + 0.65 * fb.x) * vertDens;
+            float rnd = hash13(cell + 17.3);
+            float occThresh = clamp(1.0 - 0.68 * asteroids * localDensity, 0.12, 0.99);
 
             if (rnd > occThresh) {
-                vec3 h3 = hash33(vec3(cell, 11.7));
-                float sizeRnd = pow(hash12(cell + 43.1), 2.0);
+                vec3 h3 = hash33(cell + 11.7);
+                float sizeRnd = pow(hash13(cell + 43.1), 2.0);
                 float baseRad = mix(0.12, 0.44, sizeRnd);
-
-                // Фиксированная в мировых координатах высота (никакого вертикального «дрейфа» при подлёте!):
-                // ядро плотно у y = 0, а часть глыб свободно парит выше и ниже до +-1.55.
-                float sy = h3.y * 2.0 - 1.0;
-                float cy = sy * (0.28 + 0.72 * abs(sy)) * (beltH - baseRad * 1.28 - 0.04);
-                float hFrac = clamp(abs(cy) / beltH, 0.0, 1.0);
-
                 float padBase = min(baseRad * 1.28 + 0.05, C * 0.44);
-                vec3 center = vec3(
-                    cell.x * C + padBase + (C - 2.0 * padBase) * h3.x,
-                    cy,
-                    cell.y * C + padBase + (C - 2.0 * padBase) * h3.z
-                );
+                vec3 center = cell * C + padBase + (C - 2.0 * padBase) * h3;
 
-                float dCam = length(center - lro);
-                // Дальние «высокие» камни мягко тают чуть раньше, чтобы вдали кольцо оставалось ровным и плоским.
-                float farEnd = mix(36.0, 22.0, hFrac);
-                float distFade = smoothstep(farEnd, farEnd - 11.5, dCam);
-                float rad = baseRad * (0.35 + 0.65 * distFade);
-                float boundR = rad * 1.28;
+                if (center.y - baseRad * 1.28 > yBot && center.y + baseRad * 1.28 < yTop) {
+                    float hFrac = center.y >= 0.0
+                        ? clamp(center.y / yTop, 0.0, 1.0)
+                        : clamp(-center.y / (-yBot), 0.0, 1.0);
+                    float dCam = length(center - lro);
+                    // Высокие/глубокие глыбы заполняют весь экран вблизи (1..16) и мягко тают дальше,
+                    // а центральное ядро тянется до 36 -> вдали пояс естественно схлопывается в плоскость!
+                    float farEnd = mix(36.0, 16.0, pow(hFrac, 0.85));
+                    float fadeSpan = mix(12.0, 7.5, hFrac);
+                    float distFade = smoothstep(farEnd, farEnd - fadeSpan, dCam);
+                    float rad = baseRad * (0.35 + 0.65 * distFade);
+                    float boundR = rad * 1.28;
 
-                if (distFade > 0.02 && dCam - boundR > tMin && dCam + boundR < tMax) {
-                    vec3 oc = lro - center;
-                    float b = dot(oc, lrd);
-                    float disc = b * b - (dot(oc, oc) - boundR * boundR);
-                    if (disc > 0.0) {
-                        float sq = sqrt(disc);
-                        float ta = max(tMin, -b - sq);
-                        float tb = min(tMax, -b + sq);
-                        if (ta < tb) {
-                            float seed = rnd * 91.7 + hash12(cell + 5.1) * 17.0;
-                            float sp1 = t * (0.06 + 0.14 * h3.x) + seed;
-                            float sp2 = t * (0.05 + 0.12 * h3.y) - seed * 0.7;
-                            mat2 rXY = rot(sp1), rYZ = rot(sp2);
+                    if (distFade > 0.02 && dCam - boundR > tMin && dCam + boundR < tMax) {
+                        vec3 oc = lro - center;
+                        float b = dot(oc, lrd);
+                        float disc = b * b - (dot(oc, oc) - boundR * boundR);
+                        if (disc > 0.0) {
+                            float sq = sqrt(disc);
+                            float ta = max(tMin, -b - sq);
+                            float tb = min(tMax, -b + sq);
+                            if (ta < tb) {
+                                float seed = rnd * 91.7 + hash13(cell + 5.1) * 17.0;
+                                float sp1 = t * (0.06 + 0.14 * h3.x) + seed;
+                                float sp2 = t * (0.05 + 0.12 * h3.y) - seed * 0.7;
+                                mat2 rXY = rot(sp1), rYZ = rot(sp2);
 
-                            float tm = ta;
-                            for (int m = 0; m < 10; m++) {
-                                vec3 lp = lro + lrd * tm - center;
-                                lp.xy = rXY * lp.xy;
-                                lp.yz = rYZ * lp.yz;
-                                float d = heroRockSDF(lp, rad, seed);
-                                if (d < 0.0045) {
-                                    found = true; hitT = tm; bestLp = lp;
-                                    bestRad = rad; bestSeed = seed;
-                                    bestSp1 = sp1; bestSp2 = sp2;
-                                    bestIce = mix(fb.y, h3.z, 0.42);
-                                    break;
+                                float tm = ta;
+                                for (int m = 0; m < 10; m++) {
+                                    vec3 lp = lro + lrd * tm - center;
+                                    lp.xy = rXY * lp.xy;
+                                    lp.yz = rYZ * lp.yz;
+                                    float d = heroRockSDF(lp, rad, seed);
+                                    if (d < 0.0045) {
+                                        found = true; hitT = tm; bestLp = lp;
+                                        bestRad = rad; bestSeed = seed;
+                                        bestSp1 = sp1; bestSp2 = sp2;
+                                        bestIce = mix(fb.y, h3.z, 0.42);
+                                        break;
+                                    }
+                                    tm += d * 0.90;
+                                    if (tm > tb) break;
                                 }
-                                tm += d * 0.90;
-                                if (tm > tb) break;
+                                if (found) break;
                             }
-                            if (found) break;
                         }
                     }
                 }
             }
         }
 
-        if (tCellEnd > tMax) break;
-        if (tNext.x < tNext.y) { cell.x += stepDir.x; tNext.x += tDelta.x; }
-        else                   { cell.y += stepDir.y; tNext.y += tDelta.y; }
+        if (tNext.x < tNext.y) {
+            if (tNext.x < tNext.z) { if (tNext.x > tMax) break; cell.x += stepDir.x; tNext.x += tDelta.x; }
+            else                   { if (tNext.z > tMax) break; cell.z += stepDir.z; tNext.z += tDelta.z; }
+        } else {
+            if (tNext.y < tNext.z) { if (tNext.y > tMax) break; cell.y += stepDir.y; tNext.y += tDelta.y; }
+            else                   { if (tNext.z > tMax) break; cell.z += stepDir.z; tNext.z += tDelta.z; }
+        }
     }
 
     if (!found) return vec4(0.0);
@@ -732,136 +745,201 @@ vec4 traceMidRocks(vec3 ro, vec3 rd, vec3 sunDir, float orbitAng, float t, float
     vec3 lro = ro; lro.xz = rOrb * lro.xz;
     vec3 lrd = rd; lrd.xz = rOrb * lrd.xz;
 
-    // Глубокий 3D-объём пояса обломков вблизи (+-1.15), с плотным ядром у y = 0 и свободным роем вокруг!
-    float beltH = 1.15;
+    // Асимметричный объём средних и мелких обломков: сверху до +2.20, вниз глубоко до -3.80!
+    // При минимальной высоте нет видимого «дна», а при подъёме весь поток красиво стелется под нами.
+    float yTop =  2.20;
+    float yBot = -3.80;
+    float coreH = 0.95;
     float tMin = 1.05;
     float tMax = min(maxDist, 52.0);
     if (abs(lrd.y) > 1e-4) {
-        float t1 = (-beltH - lro.y) / lrd.y;
-        float t2 = ( beltH - lro.y) / lrd.y;
+        float t1 = (yBot - lro.y) / lrd.y;
+        float t2 = (yTop - lro.y) / lrd.y;
         tMin = max(tMin, min(t1, t2));
         tMax = min(tMax, max(t1, t2));
-    } else if (abs(lro.y) > beltH) return vec4(0.0);
+    } else if (lro.y < yBot || lro.y > yTop) return vec4(0.0);
     if (tMin >= tMax) return vec4(0.0);
 
     const float C = 0.88;
+    const float YB = 0.72; // высота 3D-ячейки в ближнем вертикальном ореоле
     vec2 startXZ = lro.xz + lrd.xz * tMin;
     vec2 cell = floor(startXZ / C);
     vec2 stepDir = sign(lrd.xz);
-    vec2 tDelta = C / (abs(lrd.xz) + 1e-5);
+    vec2 safeXZ = vec2(
+        abs(lrd.x) < 1e-5 ? 1e-5 : lrd.x,
+        abs(lrd.z) < 1e-5 ? 1e-5 : lrd.z
+    );
+    vec2 tDelta = C / abs(safeXZ);
     vec2 nextBound = (cell + step(vec2(0.0), lrd.xz)) * C;
-    vec2 tNext = tMin + (nextBound - startXZ) / (lrd.xz + sign(lrd.xz) * 1e-6);
+    vec2 tNext = tMin + (nextBound - startXZ) / safeXZ;
 
     bool found = false;
     vec3 bestLocal = vec3(0.0), bestScale = vec3(1.0);
     float bestSeed = 0.0, bestSp = 0.0, bestIce = 0.0, bestRad = 0.0;
 
+    float tCellStart = tMin;
     for (int i = 0; i < 68; i++) {
-        float tCellEnd = min(tNext.x, tNext.y);
+        float tCellEnd = min(min(tNext.x, tNext.y), tMax);
         vec2 approxXZ = (cell + 0.5) * C;
         float rCell = length(approxXZ);
         float env = ringEnvelope(rCell);
 
         if (env > 0.05) {
-            vec2 fb = ringFineBands(rCell, 0.008);
-            float localDensity = env * (0.45 + 0.65 * fb.x);
-            float rnd = hash12(cell + 71.3);
-            float occThresh = clamp(1.0 - 0.90 * asteroids * localDensity, 0.04, 0.99);
+            float yA = lro.y + lrd.y * tCellStart;
+            float yB = lro.y + lrd.y * tCellEnd;
+            float yLo = min(yA, yB);
+            float yHi = max(yA, yB);
+            float yMinAbs = (yLo <= 0.0 && yHi >= 0.0) ? 0.0 : min(abs(yLo), abs(yHi));
 
-            if (rnd > occThresh) {
-                float dRough = length(vec3(approxXZ.x, 0.0, approxXZ.y) - lro);
-                float distShrink = smoothstep(52.0, 26.0, dRough);
+            float dRough = length(vec3(approxXZ.x, 0.5 * (yA + yB), approxXZ.y) - lro);
+            bool inCore = yMinAbs < coreH + 0.16;
+            bool inHalo = (dRough < 24.0) && (yHi > 0.70 || yLo < -0.70) && (yHi > yBot && yLo < yTop);
 
-                if (distShrink > 0.04) {
-                    float localHitT = tMax;
+            if (inCore || inHalo) {
+                vec2 fb = ringFineBands(rCell, 0.008);
+                float localDensity = env * (0.45 + 0.65 * fb.x);
+                float localHitT = tMax;
 
-                    // Обломок A (объёмный 3D-рой во всю высоту +-1.08, средние 0.040 .. 0.130)
-                    {
-                        vec3 h3 = hash33(vec3(cell, 29.1));
-                        float sizeRnd = pow(hash12(cell + 83.7), 1.85);
-                        float sy = h3.y * 2.0 - 1.0;
-                        float cy = sy * (0.32 + 0.68 * abs(sy)) * (beltH - 0.14);
-                        float hFrac = clamp(abs(cy) / beltH, 0.0, 1.0);
-                        // Высокие камни ореола растворяются чуть раньше, центральные тянутся до 52.
-                        float farA = mix(52.0, 30.0, hFrac);
-                        float shrinkA = smoothstep(farA, farA - 18.0, dRough);
-                        if (shrinkA > 0.05) {
-                            float rad = mix(0.040, 0.130, sizeRnd) * (0.28 + 0.72 * shrinkA);
-                            vec3 sc = rad * vec3(1.22 - 0.34 * h3.x, 0.52 + 0.42 * h3.y, 0.70 + 0.42 * h3.z);
-                            float boundR = max(sc.x, max(sc.y, sc.z));
-                            float pad = min(boundR + 0.02, C * 0.44);
-                            vec3 center = vec3(
-                                cell.x * C + pad + (C - 2.0 * pad) * h3.x,
-                                cy,
-                                cell.y * C + pad + (C - 2.0 * pad) * h3.z
+                // --- 1. Ближний вертикальный 3D-ореол (-3.80..-0.72 и +0.72..+2.20) ---
+                if (inHalo) {
+                    float bin0 = floor(yLo / YB);
+                    float bin1 = floor(yHi / YB);
+                    for (int bStep = 0; bStep < 2; bStep++) {
+                        float yBin = (bStep == 0) ? bin0 : bin1;
+                        if (bStep == 1 && bin1 == bin0) break;
+                        float binCtrY = (yBin + 0.5) * YB;
+                        if (abs(binCtrY) < 0.70 || binCtrY < yBot || binCtrY > yTop) continue;
+
+                        vec3 vCell = vec3(cell.x, yBin, cell.y);
+                        float hFrac = binCtrY >= 0.0
+                            ? clamp(binCtrY / yTop, 0.0, 1.0)
+                            : clamp(-binCtrY / (-yBot), 0.0, 1.0);
+                        float farH = mix(24.0, 15.5, hFrac);
+                        float shrinkH = smoothstep(farH, farH - 8.5, dRough);
+                        float falloffK = binCtrY >= 0.0 ? 1.45 : 1.08;
+                        float vertDensH = exp(-pow(hFrac * falloffK, 2.0));
+                        float rndH = hash13(vCell + 53.7);
+                        float occH = clamp(1.0 - 0.76 * asteroids * localDensity * vertDensH, 0.14, 0.99);
+
+                        if (shrinkH > 0.05 && rndH > occH) {
+                            vec3 h3h = hash33(vCell + 19.3);
+                            float radH = mix(0.032, 0.115, h3h.x * h3h.x) * (0.30 + 0.70 * shrinkH);
+                            vec3 scH = radH * vec3(1.20 - 0.32 * h3h.y, 0.54 + 0.40 * h3h.z, 0.70 + 0.40 * h3h.x);
+                            float boundRH = max(scH.x, max(scH.y, scH.z));
+                            float padXZ = min(boundRH + 0.02, C * 0.44);
+                            float padY  = min(boundRH + 0.02, YB * 0.44);
+                            vec3 centerH = vec3(
+                                cell.x * C + padXZ + (C - 2.0 * padXZ) * h3h.x,
+                                yBin * YB + padY + (YB - 2.0 * padY) * h3h.y,
+                                cell.y * C + padXZ + (C - 2.0 * padXZ) * h3h.z
                             );
-                            float seed = rnd * 73.1;
-                            float sp = t * (0.10 + 0.22 * h3.x) + seed;
-                            float tm; vec3 loc;
-                            if (intersectMidRock(lro, lrd, center, sc, sp, tMin, localHitT, tm, loc)) {
-                                found = true; localHitT = tm; hitT = tm;
-                                bestLocal = loc; bestScale = sc; bestSeed = seed; bestSp = sp;
-                                bestIce = mix(fb.y, h3.z, 0.45); bestRad = rad;
+                            float seedH = rndH * 83.1 + yBin * 13.7;
+                            float spH = t * (0.10 + 0.22 * h3h.y) + seedH;
+                            float tmH; vec3 locH;
+                            if (intersectMidRock(lro, lrd, centerH, scH, spH, tMin, localHitT, tmH, locH)) {
+                                found = true; localHitT = tmH; hitT = tmH;
+                                bestLocal = locH; bestScale = scH; bestSeed = seedH; bestSp = spH;
+                                bestIce = mix(fb.y, h3h.z, 0.45); bestRad = radH;
                             }
                         }
                     }
-
-                    // Обломок B (плотный средний слой +-0.52, камни 0.028 .. 0.072)
-                    if (hash12(cell + 131.9) > clamp(1.0 - 0.80 * asteroids * localDensity, 0.08, 0.99)) {
-                        vec3 h3b = hash33(vec3(cell + 47.3, 61.7));
-                        float syB = h3b.y * 2.0 - 1.0;
-                        float cyB = syB * (0.40 + 0.60 * abs(syB)) * 0.50;
-                        float farB = mix(52.0, 36.0, abs(cyB) / 0.52);
-                        float shrinkB = smoothstep(farB, farB - 18.0, dRough);
-                        if (shrinkB > 0.05) {
-                            float radB = mix(0.028, 0.072, h3b.x * h3b.x) * (0.32 + 0.68 * shrinkB);
-                            vec3 scB = radB * vec3(1.18 - 0.30 * h3b.y, 0.58 + 0.38 * h3b.z, 0.72 + 0.38 * h3b.x);
-                            float boundRB = max(scB.x, max(scB.y, scB.z));
-                            float padB = min(boundRB + 0.015, C * 0.44);
-                            vec3 centerB = vec3(
-                                cell.x * C + padB + (C - 2.0 * padB) * h3b.z,
-                                cyB,
-                                cell.y * C + padB + (C - 2.0 * padB) * h3b.x
-                            );
-                            float seedB = h3b.x * 89.3 + 11.1;
-                            float spB = t * (0.14 + 0.26 * h3b.y) - seedB;
-                            float tmB; vec3 locB;
-                            if (intersectMidRock(lro, lrd, centerB, scB, spB, tMin, localHitT, tmB, locB)) {
-                                found = true; localHitT = tmB; hitT = tmB;
-                                bestLocal = locB; bestScale = scB; bestSeed = seedB; bestSp = spB;
-                                bestIce = mix(fb.y, h3b.z, 0.45); bestRad = radB;
-                            }
-                        }
-                    }
-
-                    // Обломок C (мелкие камешки ядра +-0.26 — бесшовное связующее звено прямо к зернистой крошке!)
-                    if (hash12(cell + 211.7) > clamp(1.0 - 0.68 * asteroids * localDensity, 0.14, 0.99)) {
-                        vec3 h3c = hash33(vec3(cell - 31.7, 97.3));
-                        float radC = mix(0.020, 0.048, h3c.z * h3c.z) * (0.36 + 0.64 * distShrink);
-                        vec3 scC = radC * vec3(1.15 - 0.28 * h3c.x, 0.62 + 0.34 * h3c.y, 0.76 + 0.34 * h3c.z);
-                        float boundRC = max(scC.x, max(scC.y, scC.z));
-                        float padC = min(boundRC + 0.012, C * 0.44);
-                        vec3 centerC = vec3(
-                            cell.x * C + padC + (C - 2.0 * padC) * h3c.y,
-                            (h3c.x * 2.0 - 1.0) * 0.25,
-                            cell.y * C + padC + (C - 2.0 * padC) * h3c.z
-                        );
-                        float seedC = h3c.y * 67.3 + 23.7;
-                        float spC = t * (0.16 + 0.28 * h3c.z) + seedC;
-                        float tmC; vec3 locC;
-                        if (intersectMidRock(lro, lrd, centerC, scC, spC, tMin, localHitT, tmC, locC)) {
-                            found = true; localHitT = tmC; hitT = tmC;
-                            bestLocal = locC; bestScale = scC; bestSeed = seedC; bestSp = spC;
-                            bestIce = mix(fb.y, h3c.x, 0.45); bestRad = radC;
-                        }
-                    }
-
-                    if (found) break;
                 }
+
+                // --- 2. Основное плотное 3D-ядро кольца (+-1.15, тянется до 52) ---
+                if (inCore) {
+                    float rnd = hash12(cell + 71.3);
+                    float occThresh = clamp(1.0 - 0.90 * asteroids * localDensity, 0.04, 0.99);
+                    float distShrink = smoothstep(52.0, 26.0, dRough);
+
+                    if (rnd > occThresh && distShrink > 0.04) {
+                        // Обломок A (объёмный 3D-рой +-1.08, средние 0.040 .. 0.130)
+                        {
+                            vec3 h3 = hash33(vec3(cell, 29.1));
+                            float sizeRnd = pow(hash12(cell + 83.7), 1.85);
+                            float sy = h3.y * 2.0 - 1.0;
+                            float cy = sy * (0.32 + 0.68 * abs(sy)) * (coreH - 0.14);
+                            float hFrac = clamp(abs(cy) / coreH, 0.0, 1.0);
+                            float farA = mix(52.0, 30.0, hFrac);
+                            float shrinkA = smoothstep(farA, farA - 18.0, dRough);
+                            if (shrinkA > 0.05) {
+                                float rad = mix(0.040, 0.130, sizeRnd) * (0.28 + 0.72 * shrinkA);
+                                vec3 sc = rad * vec3(1.22 - 0.34 * h3.x, 0.52 + 0.42 * h3.y, 0.70 + 0.42 * h3.z);
+                                float boundR = max(sc.x, max(sc.y, sc.z));
+                                float pad = min(boundR + 0.02, C * 0.44);
+                                vec3 center = vec3(
+                                    cell.x * C + pad + (C - 2.0 * pad) * h3.x,
+                                    cy,
+                                    cell.y * C + pad + (C - 2.0 * pad) * h3.z
+                                );
+                                float seed = rnd * 73.1;
+                                float sp = t * (0.10 + 0.22 * h3.x) + seed;
+                                float tm; vec3 loc;
+                                if (intersectMidRock(lro, lrd, center, sc, sp, tMin, localHitT, tm, loc)) {
+                                    found = true; localHitT = tm; hitT = tm;
+                                    bestLocal = loc; bestScale = sc; bestSeed = seed; bestSp = sp;
+                                    bestIce = mix(fb.y, h3.z, 0.45); bestRad = rad;
+                                }
+                            }
+                        }
+
+                        // Обломок B (плотный средний слой +-0.52, камни 0.028 .. 0.072)
+                        if (hash12(cell + 131.9) > clamp(1.0 - 0.80 * asteroids * localDensity, 0.08, 0.99)) {
+                            vec3 h3b = hash33(vec3(cell + 47.3, 61.7));
+                            float syB = h3b.y * 2.0 - 1.0;
+                            float cyB = syB * (0.40 + 0.60 * abs(syB)) * 0.50;
+                            float farB = mix(52.0, 36.0, abs(cyB) / 0.52);
+                            float shrinkB = smoothstep(farB, farB - 18.0, dRough);
+                            if (shrinkB > 0.05) {
+                                float radB = mix(0.028, 0.072, h3b.x * h3b.x) * (0.32 + 0.68 * shrinkB);
+                                vec3 scB = radB * vec3(1.18 - 0.30 * h3b.y, 0.58 + 0.38 * h3b.z, 0.72 + 0.38 * h3b.x);
+                                float boundRB = max(scB.x, max(scB.y, scB.z));
+                                float padB = min(boundRB + 0.015, C * 0.44);
+                                vec3 centerB = vec3(
+                                    cell.x * C + padB + (C - 2.0 * padB) * h3b.z,
+                                    cyB,
+                                    cell.y * C + padB + (C - 2.0 * padB) * h3b.x
+                                );
+                                float seedB = h3b.x * 89.3 + 11.1;
+                                float spB = t * (0.14 + 0.26 * h3b.y) - seedB;
+                                float tmB; vec3 locB;
+                                if (intersectMidRock(lro, lrd, centerB, scB, spB, tMin, localHitT, tmB, locB)) {
+                                    found = true; localHitT = tmB; hitT = tmB;
+                                    bestLocal = locB; bestScale = scB; bestSeed = seedB; bestSp = spB;
+                                    bestIce = mix(fb.y, h3b.z, 0.45); bestRad = radB;
+                                }
+                            }
+                        }
+
+                        // Обломок C (мелкие камешки ядра +-0.26 — бесшовное связующее звено к зернистой крошке!)
+                        if (hash12(cell + 211.7) > clamp(1.0 - 0.68 * asteroids * localDensity, 0.14, 0.99)) {
+                            vec3 h3c = hash33(vec3(cell - 31.7, 97.3));
+                            float radC = mix(0.020, 0.048, h3c.z * h3c.z) * (0.36 + 0.64 * distShrink);
+                            vec3 scC = radC * vec3(1.15 - 0.28 * h3c.x, 0.62 + 0.34 * h3c.y, 0.76 + 0.34 * h3c.z);
+                            float boundRC = max(scC.x, max(scC.y, scC.z));
+                            float padC = min(boundRC + 0.012, C * 0.44);
+                            vec3 centerC = vec3(
+                                cell.x * C + padC + (C - 2.0 * padC) * h3c.y,
+                                (h3c.x * 2.0 - 1.0) * 0.25,
+                                cell.y * C + padC + (C - 2.0 * padC) * h3c.z
+                            );
+                            float seedC = h3c.y * 67.3 + 23.7;
+                            float spC = t * (0.16 + 0.28 * h3c.z) + seedC;
+                            float tmC; vec3 locC;
+                            if (intersectMidRock(lro, lrd, centerC, scC, spC, tMin, localHitT, tmC, locC)) {
+                                found = true; localHitT = tmC; hitT = tmC;
+                                bestLocal = locC; bestScale = scC; bestSeed = seedC; bestSp = spC;
+                                bestIce = mix(fb.y, h3c.x, 0.45); bestRad = radC;
+                            }
+                        }
+                    }
+                }
+
+                if (found) break;
             }
         }
 
-        if (tCellEnd > tMax) break;
+        if (tCellEnd >= tMax) break;
+        tCellStart = tCellEnd;
         if (tNext.x < tNext.y) { cell.x += stepDir.x; tNext.x += tDelta.x; }
         else                   { cell.y += stepDir.y; tNext.y += tDelta.y; }
     }
@@ -923,15 +1001,18 @@ vec4 sampleRingStratum(
 
 vec3 render(vec2 uv) {
     vec2 p = aspectPos(uv);
-    float t = uSceneTime;
+    // Ровное линейное время без ускорения от громкости музыки (ползунок speed работает напрямую).
+    float t = uTime * speed;
 
     // Синхронное орбитальное движение колец и всех 3D-астероидов.
     float orbitAng = t * 0.036;
 
-    // Общий ракурс сохранён: скользим прямо над плоскостью колец, глядя вдоль пояса на Сатурн.
+    // Общий ракурс сохранён; при подъёме выше ядра взгляд чуть наклоняется вниз,
+    // чтобы астероидный пояс естественно стелился под нами.
     float camY = height + 0.14 * sin(t * 0.18);
     vec3 ro = vec3(-26.5, camY, -27.5);
-    vec3 lookTarget = vec3(-7.2, 0.75, 8.5);
+    float targetY = 0.75 - 0.35 * max(height - 1.15, 0.0);
+    vec3 lookTarget = vec3(-7.2, targetY, 8.5);
     vec3 fwd = normalize(lookTarget - ro);
     vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
     vec3 up = cross(fwd, right);
