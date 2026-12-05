@@ -1,13 +1,15 @@
 // title: Орбита
 // palette: Янтарь
-// palettes: Янтарь, Медь и чернила, Закат, Полночь, Океан, Перламутр
+// palettes: Янтарь, Медь и чернила, Патина, Закат, Полночь, Океан, Перламутр, Аврора, Гранат
 // bloom: 0.22
 // threshold: 0.90
 // exposure: 1.06
 // param: speed = 1.0 [0, 2.5] Скорость полёта
+// param: clouds = 1.0 [0, 3.0] Движение атмосферы
 // param: asteroids = 1.0 [0.2, 1.8] Плотность камней
 // param: height = 1.15 [0.35, 3.2] Высота над кольцом
 // param: tilt = 0.08 [-0.35, 0.35] Наклон горизонта
+// param: music = 1.0 [0, 1.8] Реакция на музыку
 //
 // Орбитальный полёт вдоль плоскости колец газового гиганта (Сатурн).
 // Единая физическая структура колец:
@@ -27,6 +29,7 @@
 const float R_PLANET  = 13.0;
 const float R_OBLATE  = 1.075; // лёгкое полярное сжатие газового гиганта
 const float R_ATMO    = 13.42;
+const float R_AURORA  = 13.20; // тончайшая ионосфера сияния прямо у поверхности (~1.5% радиуса, как на фото Хаббла)
 const float R_IN      = 17.2;
 const float R_OUT     = 48.0;
 
@@ -165,18 +168,26 @@ vec2 ringFineBands(float r, float dx) {
     return vec2(clamp(density, 0.14, 1.38), iceMix);
 }
 
-// Естественный цвет породы/льда для данной полосы кольца.
+// Естественный цвет породы/льда для данной полосы кольца, гармонично вписанный в выбранную палитру!
 vec3 ringAlbedoColor(float iceMix, float x) {
-    vec3 darkDust = vec3(0.36, 0.33, 0.30);
+    vec3 darkDust  = vec3(0.34, 0.31, 0.29);
     vec3 warmOchre = vec3(0.68, 0.59, 0.48);
-    vec3 paleIce  = vec3(0.89, 0.85, 0.77);
-    vec3 coolIce  = vec3(0.82, 0.83, 0.82);
+    vec3 paleIce   = vec3(0.90, 0.86, 0.78);
+    vec3 coolIce   = vec3(0.82, 0.84, 0.84);
 
-    vec3 col = mix(darkDust, warmOchre, smoothstep(0.05, 0.50, iceMix));
-    col = mix(col, paleIce, smoothstep(0.45, 0.92, iceMix));
-    // Внешнее A-кольцо чуть более холодного жемчужно-каменного оттенка (как на снимках Cassini).
-    col = mix(col, coolIce, smoothstep(0.62, 0.85, x) * 0.24);
-    return col;
+    vec3 nat = mix(darkDust, warmOchre, smoothstep(0.05, 0.50, iceMix));
+    nat = mix(nat, paleIce, smoothstep(0.45, 0.92, iceMix));
+    nat = mix(nat, coolIce, smoothstep(0.62, 0.85, x) * 0.24);
+
+    // Окрашиваем материал колец и камней выбранной палитрой Chromatica (~48%),
+    // сохраняя природный контраст тёмной породы и светлого льда!
+    vec3 pBand = pal(uChordHue * 0.35 + x * 0.42 + 0.12);
+    vec3 pLight = mix(palBright(), vec3(1.0), 0.35);
+    vec3 pDark  = mix(palDark(), vec3(0.18), 0.45);
+    vec3 tinted = mix(pDark, mix(pBand, pLight, smoothstep(0.45, 0.95, iceMix)), 0.25 + 0.75 * iceMix);
+    float lum = dot(nat, vec3(0.299, 0.587, 0.114));
+    vec3 palCol = tinted * (lum / max(dot(tinted, vec3(0.299, 0.587, 0.114)), 0.18));
+    return mix(nat, palCol, 0.52);
 }
 
 // ---------- Тень планеты (мягкая физическая полутень) ----------
@@ -215,12 +226,13 @@ vec3 deepSpace(vec3 rd, vec3 sunDir) {
     vec2 sph = vec2(atan(rd.x, rd.z), asin(clamp(rd.y, -1.0, 1.0)));
     vec3 col = vec3(0.0012, 0.0014, 0.0018);
 
-    // Едва уловимый далёкий Млечный Путь (сохраняет глубокую черноту космоса).
+    // Едва уловимый далёкий Млечный Путь (чуть берёт оттенок выбранной палитры).
     vec3 gDir = rd;
     gDir.yz = rot(-0.48) * gDir.yz;
     float galBand = exp(-abs(gDir.y) * 5.8);
     float dust = rockMicro(sph * vec2(3.0, 4.5) + 2.1);
-    col += vec3(0.013, 0.012, 0.011) * smoothstep(0.45, 0.92, dust) * galBand;
+    vec3 galTint = mix(vec3(0.014, 0.013, 0.012), pal(uChordHue + 0.15) * 0.024, 0.55);
+    col += galTint * smoothstep(0.45, 0.92, dust) * galBand;
 
     // 2 слоя чистых точечных звёзд.
     for (int j = ZERO; j < 2; j++) {
@@ -235,7 +247,9 @@ vec3 deepSpace(vec3 rd, vec3 sunDir) {
         float mag = pow(max(hash12(cid + 13.1 + fl), 1e-5), 6.0);
         float rad = (0.038 + 0.034 * mag) * (1.0 - 0.22 * fl);
         vec3 tint = mix(vec3(1.0, 0.92, 0.82), vec3(0.80, 0.89, 1.0), hash12(cid + 2.3));
-        col += tint * (0.14 + 1.10 * mag) * (1.0 - 0.35 * fl) * exp(-(d * d) / (rad * rad));
+        // Деликатное мерцание звёзд на высоких частотах и мелодии.
+        float tw = 1.0 + music * (0.28 * uHigh + 0.20 * uMelody) * sin(uTime * 2.4 + rnd * 62.83);
+        col += tint * (0.14 + 1.10 * mag) * tw * (1.0 - 0.35 * fl) * exp(-(d * d) / (rad * rad));
     }
 
     return col;
@@ -256,43 +270,397 @@ vec4 evalMoon(vec3 ro, vec3 rd, vec3 sunDir) {
     return vec4(col, 1.0);
 }
 
-// ---------- Газовый гигант (Сатурн): зональные полосы, вихри и детальная тень колец ----------
+// ---------- Проход 1: несмешивающиеся слои Юпитера + рождения и перестроения вихрей (uPrev -> uFrame) ----------
 
-vec3 shadePlanet(vec3 hit, vec3 rd, vec3 sunDir, float t) {
+// Бесшовный периодический шум по долготе (период строго px по оси X -> НОЛЬ шва на +-PI!).
+float pnoiseX(vec2 p, float px) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float x0 = mod(i.x, px);
+    float x1 = mod(i.x + 1.0, px);
+    return mix(mix(hash12(vec2(x0, i.y)),       hash12(vec2(x1, i.y)),       u.x),
+               mix(hash12(vec2(x0, i.y + 1.0)), hash12(vec2(x1, i.y + 1.0)), u.x), u.y);
+}
+
+// Очень спокойная базовая рябь сдвига на границах поясов (не перемешивает слои в «кашу»,
+// а лишь даёт лёгкую живую пластику между рождающимися вихрями).
+float gasPot(vec2 uv, float t) {
+    return pnoiseX(vec2(uv.x * 6.0 + t * 0.04, uv.y * 7.5 - t * 0.02), 6.0)
+         + 0.40 * pnoiseX(vec2(uv.x * 13.0 - t * 0.05, uv.y * 15.0 + t * 0.03), 13.0);
+}
+
+vec2 gasCurl(vec2 uv, float t) {
+    const float ex = 0.0045;
+    const float ey = 0.0068;
+    float dx = gasPot(vec2(uv.x + ex, uv.y), t) - gasPot(vec2(uv.x - ex, uv.y), t);
+    float dy = gasPot(vec2(uv.x, uv.y + ey), t) - gasPot(vec2(uv.x, uv.y - ey), t);
+    return vec2(dy / (2.0 * ey) * 0.65, -dx / (2.0 * ex) * 0.22);
+}
+
+// Тонкие линии сдвига между поясами и зонами Юпитера (именно вдоль них рождаются фестоны и вихри!).
+float beltShearEdges(float lat) {
+    float e1 = exp(-sq((lat - 0.11) / 0.055)); // граница EZ / NEB
+    float e2 = exp(-sq((lat - 0.34) / 0.055)); // граница NEB / NTrZ
+    float e3 = exp(-sq((lat + 0.12) / 0.055)); // граница EZ / SEB
+    float e4 = exp(-sq((lat + 0.35) / 0.055)); // граница SEB / STrZ
+    float e5 = exp(-sq((lat - 0.56) / 0.050)) + exp(-sq((lat + 0.52) / 0.050));
+    return clamp(e1 + e2 + e3 + e4 + e5 * 0.7, 0.0, 1.0);
+}
+
+// Медленный вязкий вклад отдельного вихря (постоянного или только что родившегося) в поле скоростей:
+// затягивает резкие границы поясов в тугие многослойные спирали, НЕ размывая краску!
+void applyFluidCell(
+    vec2 uv, vec2 ctr, vec2 rad, float spinSign, float strength, float cellVal,
+    inout vec2 velUV, inout float targetCell, inout float cellWeight
+) {
+    float dx = mod(uv.x - ctr.x + 0.5, 1.0) - 0.5;
+    float dy = uv.y - ctr.y;
+    vec2 rel = vec2(dx / rad.x, dy / rad.y);
+    float r2 = dot(rel, rel);
+    if (r2 > 5.8) return;
+    float r = sqrt(r2 + 1e-5);
+
+    // Плавное тягучее закручивание внутри вихря + обтекание снаружи.
+    vec2 tang = vec2(-rel.y * rad.x, rel.x * rad.y) / max(r, 0.14);
+    float swirlEnv = exp(-r2 * 0.95) * smoothstep(0.0, 0.32, r);
+    velUV += tang * spinSign * swirlEnv * 0.0115 * strength;
+
+    float deflect = exp(-sq((r - 1.18) / 0.44)) * 0.00038 * strength;
+    velUV.y += sign(rel.y) * exp(-rel.x * rel.x * 1.25) * deflect * (1.0 - smoothstep(0.0, 0.65, abs(rel.x)));
+
+    // Подпитка контрастной «жемчужной клетки» (cellVal > 0.55) или ядра Большого Глаза (cellVal < 0.45).
+    if (abs(cellVal - 0.50) > 0.02) {
+        float w = smoothstep(1.06, 0.46, r) * 0.028 * clamp(strength, 0.2, 1.5);
+        if (w > cellWeight) {
+            targetCell = cellVal;
+            cellWeight = w;
+        }
+    }
+}
+
+// Проход 1: переносим чёткие лагранжевы координаты слоёв (latAdv, foldPhase, cellField, vortexActivity).
+// Пояса Юпитера текут спокойно и НЕ перемешиваются в «эфирную кашу», а вся драма строится на
+// плавном рождении, дрейфе, скручивании и перестроении отдельных вихрей и фестонов на границах!
+vec3 render(vec2 uv) {
+    float dtStep = min(perFrameAmount(1.0), 2.5);
+    float tFlow = uTime * (0.045 + 0.125 * clouds);
+    float poleTaper = smoothstep(0.0, 0.12, min(uv.y, 1.0 - uv.y));
+    float lat = (uv.y - 0.5) * 2.0;
+
+    // 1. Чёткие встречные зональные потоки поясов (как на Юпитере: соседние пояса медленно скользят
+    // навстречу друг другу, сохраняя параллельность вдали от вихрей).
+    float jetProfile = sin(lat * 13.8 + 0.25) * 0.72 + sin(lat * 27.6 - 0.8) * 0.28;
+    float zonalJet = (0.00004 + 0.00017 * jetProfile) * clouds * poleTaper;
+
+    // Минимальный фоновый сдвиг строго по границам поясов (в ~4x тише прежнего -> НОЛЬ лишнего смешивания!).
+    float edgeShear = beltShearEdges(lat);
+    vec2 vCurl = gasCurl(uv, tFlow * 0.30) * 0.000048 * (0.20 + 0.80 * clouds) * (0.15 + 0.85 * edgeShear);
+
+    vec2 velUV = vec2(zonalJet + vCurl.x * poleTaper, vCurl.y * poleTaper);
+
+    // 2. Главные постоянные штормы Юпитера: Большой Глаз + «Жемчужное ожерелье» (String of Pearls)!
+    float targetCell = 0.50;
+    float cellWeight = 0.0;
+    float vortexAct  = 0.0;
+    float vStr = (0.28 + 0.72 * clouds) * (1.0 + 0.16 * music * uEnergy);
+
+    // Большой Глаз на границе NEB / NTrZ (выше тени колец): медленно дышит и скручивает кромку пояса!
+    float eyeDrift = sin(tFlow * 0.18) * 0.014;
+    applyFluidCell(uv, vec2(0.470 + eyeDrift, 0.618), vec2(0.046, 0.046),  1.0, vStr * 1.30, 0.20, velUV, targetCell, cellWeight);
+    // «Жемчужное ожерелье» вдоль северного пояса рядом с Большим Глазом.
+    applyFluidCell(uv, vec2(0.535 - eyeDrift * 0.5, 0.590), vec2(0.014, 0.015), -1.0, vStr * 0.90, 0.90, velUV, targetCell, cellWeight);
+    applyFluidCell(uv, vec2(0.584 + eyeDrift * 0.6, 0.578), vec2(0.011, 0.012),  1.0, vStr * 0.85, 0.84, velUV, targetCell, cellWeight);
+    applyFluidCell(uv, vec2(0.402 - eyeDrift * 0.6, 0.588), vec2(0.016, 0.017), -1.0, vStr * 0.95, 0.82, velUV, targetCell, cellWeight);
+
+    // Нижний пояс чередующихся циклонов и антициклонов (чистая вихревая дорожка Кармана вдоль SEB/STrZ,
+    // без белых «наклеек» — скручивает резкие слои в плавные встречные спирали и S-завитки!).
+    for (int c = ZERO; c < 6; c++) {
+        float fc = float(c);
+        float cSpin = (mod(fc, 2.0) < 0.5) ? 1.0 : -1.0;
+        float cU = fract(0.24 + fc * 0.085 + tFlow * 0.010);
+        float cV = ((cSpin > 0.0) ? 0.422 : 0.352) + 0.012 * sin(tFlow * 0.22 + fc * 1.7);
+        float cR = 0.025 + 0.005 * sin(fc * 2.3 + 0.5);
+        applyFluidCell(uv, vec2(cU, cV), vec2(cR * 1.25, cR), cSpin,
+            vStr * 1.15, 0.50, velUV, targetCell, cellWeight);
+    }
+
+    // 3. Органические «рождения и перестроения» вихрей вдоль границ поясов (4 медленных жизненных цикла по ~18 с!):
+    // вихрь плавно зарождается на стыке полос -> скручивает чёткий многослойный завиток/фестон -> дрейфует -> рассасывается!
+    for (int k = ZERO; k < 4; k++) {
+        float fk = float(k);
+        float laneV = (k == 0) ? 0.562 : ((k == 1) ? 0.668 : ((k == 2) ? 0.438 : 0.332));
+        float cycle = tFlow * (0.052 + 0.012 * fk) + fk * 0.273;
+        float cid = floor(cycle);
+        float age = fract(cycle);
+        // Плавная огибающая жизни вихря: рождение (0..0.28) -> зрелый завиток -> плавное рассасывание (0.70..1.0).
+        float lifeEnv = smoothstep(0.0, 0.28, age) * smoothstep(1.0, 0.68, age);
+        float spin = hash11(cid * 17.3 + fk * 9.1) < 0.5 ? -1.0 : 1.0;
+        float uBirth = 0.28 + 0.44 * hash11(cid * 31.7 + fk * 13.3);
+        float uPos = fract(uBirth + (age - 0.5) * 0.045 * spin);
+        float vPos = laneV + (hash11(cid * 23.1 + fk * 7.7) - 0.5) * 0.028;
+        float rScale = 0.019 + 0.016 * hash11(cid * 41.9 + fk * 5.3);
+        // Внизу (k >= 2) — только чистые циклоны/антициклоны (cellVal = 0.50), без белых точек!
+        float isPearl = (k < 2 && hash11(cid * 53.3 + fk * 11.7) > 0.72) ? 0.84 : 0.50;
+        applyFluidCell(uv, vec2(uPos, vPos), vec2(rScale * 1.15, rScale), spin,
+            vStr * 1.15 * lifeEnv, isPearl, velUV, targetCell, cellWeight);
+
+        float dxk = mod(uv.x - uPos + 0.5, 1.0) - 0.5;
+        float dyk = uv.y - vPos;
+        vortexAct += lifeEnv * exp(-(dxk * dxk + dyk * dyk) / (rScale * rScale * 2.4)) * 0.55;
+    }
+
+    // 4. Музыкальные рождения и перестроения вихрей (бочка и акценты рождают живые штормы на границах поясов!).
+    float dropCellVal = 0.50;
+    float dropCellAmt = 0.0;
+    if (music > 0.02) {
+        for (int i = ZERO; i < 6; i++) {
+            vec4 d = uDrops[i];
+            if (d.w < 0.5 || d.y > 4.2) continue;
+            // Выбираем одну из 4 главных границ поясов -> вихрь всегда перестраивает чёткую кромку слоя!
+            int laneIdx = int(floor(hash12(vec2(d.x, 9.1)) * 4.0)) & 3;
+            float vBase = (laneIdx == 0) ? 0.560 : ((laneIdx == 1) ? 0.668 : ((laneIdx == 2) ? 0.438 : 0.335));
+            float uPos = 0.30 + 0.40 * hash12(vec2(d.x, 4.7));
+            float spin = hash12(vec2(d.x, 2.9)) < 0.5 ? -1.0 : 1.0;
+            uPos = fract(uPos + d.y * 0.004 * spin * clouds);
+            float vPos = vBase + (hash12(vec2(d.x, 15.3)) - 0.5) * 0.024;
+
+            float dx = mod(uv.x - uPos + 0.5, 1.0) - 0.5;
+            float dy = uv.y - vPos;
+            vec2 rad = vec2(0.026 + 0.016 * d.z, 0.020 + 0.012 * d.z);
+            vec2 rel = vec2(dx / rad.x, dy / rad.y);
+            float r2 = dot(rel, rel);
+            if (r2 > 5.5) continue;
+            float r = sqrt(r2 + 1e-5);
+
+            // Долгое плавное рождение (0..0.45 с) и тягучее перестроение завитка (~4 с), без резких рывков!
+            float env = smoothstep(0.0, 0.45, d.y) * exp(-d.y * 0.72) * d.z * music;
+            vec2 tang = vec2(-rel.y * rad.x, rel.x * rad.y) / max(r, 0.14);
+            velUV += tang * spin * exp(-r2 * 1.0) * smoothstep(0.0, 0.30, r) * 0.012 * env;
+            vortexAct += env * exp(-r2 * 0.85) * 0.60;
+
+            // В верхних поясах сильные акценты могут «родить» временную жемчужную клетку; внизу — только чистые вихри.
+            if (laneIdx < 2 && d.y < 1.2 && d.z > 0.55) {
+                float cellEnv = exp(-r2 * 1.6) * smoothstep(0.0, 0.30, d.y) * (1.0 - d.y / 1.2) * d.z * music;
+                float band = uDropBands[i];
+                dropCellVal = mix(dropCellVal, band > 0.42 ? 0.86 : 0.24, clamp(cellEnv * 0.85, 0.0, 1.0));
+                dropCellAmt += cellEnv;
+            }
+        }
+
+        // Мелодия мягко ведёт волну-перестроение вдоль пояса, соответствующего высоте голоса.
+        float melStrength = uMelody * (0.35 + 0.65 * uPitchConf) * clamp(music, 0.0, 1.3);
+        if (melStrength > 0.03) {
+            float jetU = fract(0.32 + fract(uTime * 0.008 * (0.35 + 0.65 * clouds)) * 0.40);
+            float jetV = mix(0.35, 0.68, clamp(uPitch, 0.0, 1.0));
+            float dx = mod(uv.x - jetU + 0.5, 1.0) - 0.5;
+            float dy = uv.y - jetV;
+            float wave = exp(-(dx * dx / (0.055 * 0.055) + dy * dy / (0.020 * 0.020))) * melStrength;
+            velUV.x += 0.00045 * wave * poleTaper;
+            velUV.y += 0.00032 * sin(dx * 55.0 - uTime * 0.8) * wave;
+            vortexAct += wave * 0.28;
+        }
+    }
+
+    // 5. Чистая одиночная билинейная адвекция лагранжевых координат (краска не смешивается в «мыло»!).
+    vec2 backUV = vec2(fract(uv.x - velUV.x * dtStep), clamp(uv.y - velUV.y * dtStep, 0.003, 0.997));
+    vec4 prev = texture(uPrev, backUV);
+
+    // Базовые спокойные координаты слоёв (ровные пояса Юпитера с лёгкими естественными волнами).
+    float baseLat  = 0.06 + 0.80 * uv.y;
+    float initW    = pnoiseX(vec2(uv.x * 10.0, uv.y * 12.0), 10.0);
+    float baseFold = clamp(0.46 + 0.22 * sin(lat * 18.0 + (initW - 0.5) * 2.8), 0.08, 0.86);
+    float baseAct  = clamp(0.14 + 0.34 * edgeShear, 0.08, 0.82);
+
+    float latAdv, foldAdv, cellAdv, actAdv;
+    if (prev.a > 0.94 || abs(prev.r - baseLat) > 0.36) {
+        latAdv  = clamp(baseLat + (initW - 0.5) * 0.028 * (0.25 + edgeShear), 0.04, 0.88);
+        foldAdv = baseFold;
+        cellAdv = cellWeight > 0.001 ? mix(0.50, targetCell, clamp(cellWeight * 40.0, 0.0, 0.96)) : 0.50;
+        actAdv  = baseAct;
+    } else {
+        latAdv  = prev.r;
+        foldAdv = prev.g;
+        cellAdv = prev.b;
+        actAdv  = prev.a / 0.88;
+
+        // Долгая память (~7-10 с), чтобы родившийся вихрь успел красиво скрутить и перестроить слои,
+        // а после его рассасывания пояса плавно возвращались к чистым линиям Юпитера!
+        float relaxLat  = clamp((0.0028 + 0.0022 * (1.0 - poleTaper)) * dtStep, 0.0, 0.04);
+        float relaxFold = clamp(0.0022 * dtStep, 0.0, 0.03);
+        float relaxCell = clamp(0.0065 * dtStep, 0.0, 0.06);
+        latAdv  = mix(latAdv,  baseLat,  relaxLat);
+        foldAdv = mix(foldAdv, baseFold, relaxFold);
+        cellAdv = mix(cellAdv, 0.50,     relaxCell);
+        actAdv  = mix(actAdv,  baseAct,  clamp(0.007 * dtStep, 0.0, 0.06));
+
+        if (cellWeight > 1e-4) {
+            cellAdv = mix(cellAdv, targetCell, clamp(cellWeight * dtStep * 2.2, 0.0, 0.18));
+        }
+        if (dropCellAmt > 1e-4) {
+            cellAdv = mix(cellAdv, dropCellVal, clamp(dropCellAmt * 0.09 * dtStep, 0.0, 0.18));
+        }
+        actAdv = clamp(actAdv + vortexAct * 0.04 * dtStep, 0.06, 0.95);
+    }
+
+    sceneState = clamp(actAdv * 0.88, 0.05, 0.90);
+    return vec3(clamp(latAdv, 0.03, 0.90), clamp(foldAdv, 0.03, 0.90), clamp(cellAdv, 0.03, 0.90));
+}
+
+// ---------- Проход 2 (на планете): резкие несмешивающиеся пояса Юпитера + флюид-арт палитра ----------
+
+struct FluidGasPalette {
+    vec3 pearl;    // яркие прохладные жемчужно-серебристые зоны (аммиачные облака)
+    vec3 slate;    // прохладные серо-голубые прожилки (как фестоны Юпитера)
+    vec3 gold;     // яркое жидкое золото / светлая охра
+    vec3 amber;    // насыщенный огненно-янтарный / терракотовый пояс
+    vec3 sienna;   // глубокая жжёная сиена
+    vec3 espresso; // резкие тёмные чернильные прожилки и кромки слоёв
+};
+
+FluidGasPalette makeFluidGasPalette() {
+    vec3 p0 = pal(uChordHue * 0.25 + 0.10);
+    vec3 p1 = pal(uChordHue * 0.25 + 0.36);
+    vec3 p2 = pal(uChordHue * 0.25 + 0.64);
+    vec3 pB = mix(palBright(), vec3(0.98, 0.97, 0.95), 0.52);
+    vec3 pD = palDark();
+
+    FluidGasPalette fp;
+    fp.pearl    = mix(vec3(0.92, 0.93, 0.94), pB,                0.24);
+    fp.slate    = mix(vec3(0.46, 0.55, 0.64), mix(p2, pB, 0.20), 0.46);
+    fp.gold     = mix(vec3(0.98, 0.74, 0.28), mix(p0, pB, 0.36), 0.46);
+    fp.amber    = mix(vec3(0.86, 0.40, 0.07), p0,                0.54);
+    fp.sienna   = mix(vec3(0.46, 0.16, 0.04), mix(p1, p0, 0.34), 0.54);
+    fp.espresso = mix(vec3(0.09, 0.04, 0.02), pD * 0.40,         0.48);
+    return fp;
+}
+
+// Дискретный (несмешивающийся!) профиль 9 поясов и зон Юпитера с РЕЗКИМИ переходами (ширина ~0.025)!
+// Возвращает vec3(beltMask 0=жемчужная зона / 1=янтарный пояс, edgeLine=кромка эспрессо, subStripe=внутренние ленты).
+vec3 evalJupiterStrata(float y, float fold) {
+    // 1. Чёткие ступенчатые маски поясов (NEB, SEB, NTB, STB) с узким переходом 0.024 -> НЕ смешиваются!
+    float neb = smoothstep(0.095, 0.125, y) * (1.0 - smoothstep(0.325, 0.355, y));
+    float seb = smoothstep(-0.365, -0.335, y) * (1.0 - smoothstep(-0.135, -0.105, y));
+    float ntb = smoothstep(0.545, 0.572, y) * (1.0 - smoothstep(0.655, 0.682, y));
+    float stb = smoothstep(-0.635, -0.608, y) * (1.0 - smoothstep(-0.515, -0.488, y));
+    float beltMask = clamp(neb + seb + ntb * 0.92 + stb * 0.92, 0.0, 1.0);
+
+    // 2. Бритвенно-чёткие тёмные кромки эспрессо ровно на стыках поясов и зон!
+    float edgeLine = exp(-sq((y - 0.110) / 0.016))
+                   + exp(-sq((y - 0.340) / 0.016))
+                   + exp(-sq((y + 0.120) / 0.016))
+                   + exp(-sq((y + 0.350) / 0.016))
+                   + 0.75 * (exp(-sq((y - 0.558) / 0.014)) + exp(-sq((y - 0.668) / 0.014))
+                           + exp(-sq((y + 0.502) / 0.014)) + exp(-sq((y + 0.622) / 0.014)));
+
+    // 3. Резкие внутренние слои внутри каждого пояса (слоёное тесто из сиены, янтаря, золота и сланца).
+    float subStripe = 0.5 + 0.5 * sin(y * 54.0 + fold * 9.5);
+    return vec3(beltMask, clamp(edgeLine, 0.0, 1.0), subStripe);
+}
+
+vec3 shadePlanet(vec3 hit, vec3 rd, vec3 sunDir, float tAtmo) {
     // Нормаль эллипсоида с учётом полярного сжатия.
     vec3 n = normalize(vec3(hit.x, hit.y * R_OBLATE * R_OBLATE, hit.z));
     float lat = n.y;
-    float lon = atan(n.z, hit.x) - t * 0.0035;
 
-    // Реалистичные зональные струйные течения (лёгкое сдвиговое закручивание облаков вдоль широты).
-    float shear = fbm(vec2(lon * 2.5 + sin(lat * 14.0) * 0.35, lat * 10.0));
-    float microWisp = noise(vec2(lon * 9.0 + shear * 2.4, lat * 28.0));
-    float y = lat + (shear - 0.5) * 0.042 + (microWisp - 0.5) * 0.008;
+    // Бесшовный базис долготы: lon = 0 смотрит прямо в центр видимого освещённого полушария.
+    vec2 fwdLon  = normalize(vec2(-0.86, -0.51));
+    vec2 sideLon = vec2(-fwdLon.y, fwdLon.x);
+    float lon = atan(dot(n.xz, sideLon), dot(n.xz, fwdLon));
 
-    float b1 = 0.5 + 0.5 * sin(y * 24.0 + 0.45);
-    float b2 = 0.5 + 0.5 * sin(y * 54.0 - 1.05);
-    float b3 = noise1D(y * 16.0 + 21.3);
-    float eqBand = exp(-sq((y - 0.04) / 0.18));
+    // Карта равнопромежуточной проекции -> читаем лагранжевы поля краски из uFrame!
+    vec2 pUv = vec2(fract(lon / TAU + 0.5), clamp(0.5 + asin(clamp(lat, -1.0, 1.0)) / PI, 0.003, 0.997));
+    vec4 st = texture(uFrame, pUv);
 
-    vec3 cream = vec3(0.90, 0.83, 0.69);
-    vec3 sand  = vec3(0.77, 0.67, 0.52);
-    vec3 ochre = vec3(0.62, 0.49, 0.36);
-    vec3 umber = vec3(0.45, 0.37, 0.29);
-    vec3 pole  = vec3(0.50, 0.58, 0.65); // характерный сизый северный полюс Сатурна
+    float advLat = ((st.r - 0.06) / 0.80) * 2.0 - 1.0;
+    float fold   = st.g;
+    float cell   = st.b;
+    float act    = clamp(st.a / 0.88, 0.0, 1.0);
 
-    vec3 albedo = mix(ochre, sand, smoothstep(0.20, 0.80, b1));
-    albedo = mix(albedo, cream, smoothstep(0.35, 0.85, b3) * 0.58 + eqBand * 0.32);
-    albedo = mix(albedo, umber, smoothstep(0.58, 0.94, b2) * 0.30);
-    albedo *= 0.94 + 0.12 * microWisp;
-    albedo = mix(albedo, pole, smoothstep(0.46, 0.88, abs(lat)) * 0.64);
+    // Градиент лагранжевых координат -> ловит тугие складки в вихрях и строит резкий рельеф слоёв!
+    vec2 e = vec2(0.0016, 0.0028);
+    vec4 sL = texture(uFrame, vec2(fract(pUv.x - e.x), pUv.y));
+    vec4 sR = texture(uFrame, vec2(fract(pUv.x + e.x), pUv.y));
+    vec4 sD = texture(uFrame, vec2(pUv.x, max(pUv.y - e.y, 0.002)));
+    vec4 sU = texture(uFrame, vec2(pUv.x, min(pUv.y + e.y, 0.998)));
+    vec2 gradLat  = vec2(sR.r - sL.r, sU.r - sD.r);
+    vec2 gradFold = vec2(sR.g - sL.g, sU.g - sD.g);
+    float compression = clamp(length(gradLat) * 26.0 + length(gradFold) * 5.0, 0.0, 2.0);
 
-    // Резкое солнечное освещение + потемнение к краю диска (limb darkening).
+    FluidGasPalette fp = makeFluidGasPalette();
+
+    // 1. Дискретные несмешивающиеся пояса Юпитера с РЕЗКИМИ границами (по перенесённой широте advLat!).
+    vec3 strata = evalJupiterStrata(advLat, fold);
+    float beltMask  = strata.x;
+    float edgeLine  = strata.y;
+    float subStripe = strata.z;
+    float subSharp  = smoothstep(0.32, 0.68, subStripe);
+    float ribbon2   = 0.5 + 0.5 * sin(advLat * 92.0 - fold * 14.0);
+    float ribbon2S  = smoothstep(0.36, 0.66, ribbon2);
+
+    // Слой А: Светлые жемчужно-серебристые зоны (EZ, NTrZ, STrZ) с чёткими сланцево-голубыми фестонами.
+    float slateBand = smoothstep(0.56, 0.78, 0.5 + 0.5 * sin(advLat * 34.0 + fold * 8.0));
+    vec3 zoneCol = mix(fp.pearl, fp.slate, slateBand * 0.54);
+    // Тонкая золотистая прожилка на самых краях зон, без «грязного» смешивания.
+    zoneCol = mix(zoneCol, fp.gold * 0.98, smoothstep(0.82, 0.94, ribbon2) * 0.22);
+
+    // Слой Б: Резкие многослойные янтарно-терракотовые пояса (NEB, SEB, NTB, STB) — как слоёный акрил!
+    vec3 beltCol = mix(fp.sienna, fp.amber, subSharp);
+    beltCol = mix(beltCol, fp.gold, smoothstep(0.68, 0.86, ribbon2) * (0.78 + 0.18 * act));
+    // Чёткие захваченные вихрем прохладные сланцево-жемчужные жилы внутри огненного пояса!
+    float coolVein = smoothstep(0.78, 0.90, 0.5 + 0.5 * cos(advLat * 46.0 - fold * 11.0)) * subSharp;
+    beltCol = mix(beltCol, mix(fp.slate, fp.pearl, 0.52), coolVein * 0.72);
+    // Внутренние резкие тёмные прожилки эспрессо внутри пояса.
+    float innerDark = smoothstep(0.80, 0.92, 1.0 - subStripe) * 0.72;
+    beltCol = mix(beltCol, fp.espresso, innerDark);
+
+    // Слой В: Холодные полярные шапки с чётким переходом и контрастной мраморностью (как у Юноны).
+    float poleMask = smoothstep(0.69, 0.77, abs(advLat));
+    vec3 poleCol = mix(fp.slate * 0.86, fp.pearl * 0.92, subSharp * 0.55);
+    poleCol = mix(poleCol, fp.amber * 0.90, smoothstep(0.70, 0.86, ribbon2S) * 0.42);
+    poleCol = mix(poleCol, fp.espresso, smoothstep(0.84, 0.95, 1.0 - ribbon2) * 0.55);
+
+    // Резкая сборка слоёв (НЕ смешиваются в пастель!).
+    vec3 albedo = mix(zoneCol, beltCol, beltMask);
+    albedo = mix(albedo, poleCol, poleMask);
+
+    // Резкая тёмная «чернильная» окантовка по стыкам слоёв и в тугих завитках вихрей!
+    float darkInk = clamp(
+        edgeLine * (0.62 + 0.34 * ribbon2S)
+      + smoothstep(0.42, 1.15, compression) * (0.35 + 0.55 * beltMask),
+      0.0, 0.94
+    );
+    albedo = mix(albedo, fp.espresso, darkInk * 0.88);
+
+    // Слой Г: Большой Глаз (резкие концентрические свитки) и «Жемчужное ожерелье» (яркие белые клетки в тёмной оправе)!
+    if (cell > 0.54) {
+        float rimMask  = smoothstep(0.54, 0.62, cell) * (1.0 - smoothstep(0.67, 0.74, cell));
+        float coreMask = smoothstep(0.66, 0.78, cell);
+        albedo = mix(albedo, fp.espresso, rimMask * 0.94);
+        vec3 cellCore = mix(fp.gold * 1.06, fp.pearl * 1.14, smoothstep(0.73, 0.84, cell));
+        albedo = mix(albedo, cellCore, coreMask * 0.97);
+    } else if (cell < 0.46) {
+        // Резкие многослойные концентрические кольца внутри Большого Глаза (жемчуг / янтарь / эспрессо).
+        float eyeMask = smoothstep(0.46, 0.28, cell);
+        float eyePhase = 0.5 + 0.5 * sin(cell * 52.0 + fold * 11.0);
+        vec3 eyeMarble = mix(fp.amber, fp.gold * 1.04, smoothstep(0.35, 0.62, eyePhase));
+        eyeMarble = mix(eyeMarble, fp.pearl * 1.06, smoothstep(0.66, 0.82, eyePhase));
+        eyeMarble = mix(eyeMarble, fp.espresso, smoothstep(0.80, 0.92, 1.0 - eyePhase) * 0.86);
+        albedo = mix(albedo, eyeMarble, eyeMask * 0.92);
+    }
+
+    // Объёмный рельеф несмешивающихся слоёв на солнце: светлые зоны физически выше, тёмные пояса глубже!
+    float layerHeight = mix(0.84, 1.09, 1.0 - beltMask * 0.65) - darkInk * 0.16;
+    float ridgeLight = clamp(1.0 + dot(gradLat * 9.0 + gradFold * 2.5, normalize(vec2(-0.84, 0.54))) * 1.15, 0.80, 1.24);
+    albedo *= layerHeight * ridgeLight;
+
+    // Резкое солнечное освещение + потемнение к краю диска (limb darkening), как у настоящего Сатурна/Юпитера.
     float ndl = dot(n, sunDir);
-    float diff = smoothstep(-0.04, 0.13, ndl) * pow(max(ndl, 1e-5), 0.74);
+    float diff = smoothstep(-0.04, 0.14, ndl) * pow(max(ndl, 1e-5), 0.74);
     float ndv = max(dot(n, -rd), 0.0);
     float limbDark = pow(max(ndv, 1e-5), 0.34);
 
-    // Точная многополосная тень колец на облаках Сатурна (включая светлую полоску щели Кассини!).
+    // Точная многополосная тень колец на облаках (включая светлую полоску щели Кассини!).
     float ringShadow = 1.0;
     if (abs(sunDir.y) > 0.005) {
         float ts = -hit.y / sunDir.y;
@@ -307,21 +675,120 @@ vec3 shadePlanet(vec3 hit, vec3 rd, vec3 sunDir, float t) {
         }
     }
 
-    // Едва заметный тёплый отсвет от освещённых колец на ночной стороне планеты (ring-shine).
+    // Реалистичный отсвет колец на ночной стороне.
+    vec3 p0 = pal(uChordHue * 0.25 + 0.08);
+    vec3 p2 = pal(uChordHue * 0.25 + 0.62);
     float ringBounce = (1.0 - smoothstep(-0.15, 0.15, ndl))
                      * exp(-abs(lat) * 2.8)
-                     * smoothstep(-0.2, 0.5, -hit.y * sign(sunDir.y)) * 0.018;
+                     * smoothstep(-0.2, 0.5, -hit.y * sign(sunDir.y))
+                     * (0.024 + 0.022 * music * uBass);
+    vec3 bounceCol = mix(vec3(0.88, 0.80, 0.68), p0, 0.52);
 
-    vec3 sunCol = vec3(1.0, 0.95, 0.88);
-    vec3 col = albedo * sunCol * (diff * ringShadow * limbDark * 1.06 + 0.0025)
-             + albedo * vec3(0.88, 0.80, 0.68) * ringBounce;
+    vec3 sunCol = vec3(1.0, 0.96, 0.90);
+    vec3 col = albedo * sunCol * (diff * ringShadow * limbDark * 1.12 + 0.0028)
+             + albedo * bounceCol * ringBounce;
 
-    // Тончайший реалистичный кант рэлеевской атмосферы только на освещённом краю.
-    float fres = pow(max(1.0 - ndv, 1e-5), 5.8);
+    // Далёкие грозовые вспышки в глубине облаков на видимой ночной половине.
+    float nightMask = smoothstep(0.14, -0.22, ndl);
+    if (nightMask > 0.01 && music > 0.02) {
+        vec3 flashCol = mix(vec3(0.78, 0.88, 1.0), palBright(), 0.50);
+        for (int i = ZERO; i < 4; i++) {
+            vec4 d = uDrops[i];
+            if (d.w < 0.5 || d.y > 0.85) continue;
+            float envD = smoothstep(0.0, 0.04, d.y) * exp(-d.y * 5.0) * d.z;
+            float fLon = 1.12 + (hash11(d.x * 13.7 + 1.1) - 0.5) * 0.95;
+            float fLat = (hash11(d.x * 29.3 + 4.7) - 0.5) * 0.68;
+            float dLon = mod(lon - fLon + PI, TAU) - PI;
+            float dLat = lat - fLat;
+            float spot = exp(-(dLon * dLon * 24.0 + dLat * dLat * 68.0));
+            col += flashCol * spot * envD * nightMask * 0.50 * music;
+        }
+    }
+
+    // Реалистичный кант рэлеевской атмосферы в цветах палитры, мягко дышит на басу.
+    float fres = pow(max(1.0 - ndv, 1e-5), 5.4);
     float sunEdge = smoothstep(-0.04, 0.42, ndl);
-    col += vec3(0.74, 0.83, 0.96) * fres * sunEdge * 0.32;
+    vec3 atmoTint = mix(vec3(0.74, 0.83, 0.96), mix(p2, palBright(), 0.45), 0.60);
+    col += atmoTint * fres * sunEdge * (0.35 + 0.18 * music * uBass);
 
     return col;
+}
+
+// ---------- Полярное сияние прямо у поверхности полюса (как на снимках Хаббла) ----------
+
+// Овал сияния, внутренние завихрения и светящийся «след спутника» прямо в верхнем слое атмосферы.
+vec3 evalPolarAuroraSurface(vec3 n, vec3 sunDir, float tAtmo, float ndv) {
+    if (music < 0.02) return vec3(0.0);
+    // Лёгкий наклон магнитного полюса (~14°, как у Юпитера), чтобы овал красиво ложился на видимую шапку.
+    vec3 magAxis = normalize(vec3(-0.19, 0.954, -0.23));
+    float cosMag = dot(n, magAxis);
+    if (cosMag < 0.72) return vec3(0.0);
+
+    vec3 magU = normalize(cross(vec3(0.0, 0.0, 1.0), magAxis));
+    vec3 magV = cross(magAxis, magU);
+    vec2 mp = vec2(dot(n, magU), dot(n, magV));
+    vec2 ell = mp * vec2(1.0, 1.12);
+    float er = length(ell);
+    float ang = atan(ell.y, ell.x);
+
+    float tAur = 0.45 * uTime + 0.55 * tAtmo;
+    float aurDrive = clamp(0.24 + uMelody * (0.58 + 0.42 * uPitchConf) + uEnergy * 0.34 + uHigh * 0.22, 0.0, 1.45);
+    float kickRim = uKick * 0.55;
+
+    // Живые плавные складки главного аврорального овала.
+    float w1 = (noise(ell * 5.2 + vec2(tAur * 0.05, -tAur * 0.04)) - 0.5) * 0.036;
+    float w2 = (noise(ell * 11.5 - vec2(tAur * 0.07, tAur * 0.05)) - 0.5) * 0.016;
+    float ovalR = mix(0.245, 0.205, uPitch * 0.55 + 0.15) + w1 + w2;
+    float dMain = er - ovalR;
+
+    // Чёткая светящаяся кромка главного овала + мягкий атмосферный ореол вокруг неё.
+    float mainCore = exp(-sq(dMain / 0.012));
+    float mainHalo = exp(-sq(dMain / 0.046)) * 0.26;
+    float arcKnots = 0.42 + 0.58 * sq(noise(vec2(ang * 4.5 - tAur * 0.16, er * 8.0)));
+    float bandSpec = spectrum(clamp(abs(sin(ang * 1.5)) * 0.8 + 0.08, 0.02, 0.96));
+
+    // Внутренние дуги и мраморные облачка свечения внутри полярной шапки.
+    float insideCap = smoothstep(ovalR + 0.012, ovalR - 0.042, er);
+    vec2 swirlP = rot(tAur * 0.07 + er * 3.6) * (ell * 13.0);
+    float swirlN = noise(swirlP + vec2(w1 * 18.0, w2 * 18.0));
+    float innerArc = exp(-sq((er - ovalR * 0.56 - (swirlN - 0.5) * 0.065) / 0.022)) * insideCap;
+    float innerGlow = insideCap * smoothstep(0.30, 0.82, swirlN) * 0.32;
+
+    // Яркая точка-«след спутника» (в духе следа Ио на краю овала Юпитера).
+    float footAng = -2.35 + sin(tAur * 0.04) * 0.16;
+    vec2 footPos = vec2(cos(footAng), sin(footAng)) * (ovalR + 0.048);
+    float dFoot = length(ell - footPos);
+    float footprint = exp(-sq(dFoot / 0.014)) * (0.75 + 0.65 * uHigh + 0.45 * uMelody);
+
+    // Оптическая толща тонкого слоя ионосферы слегка усиливается у самого горизонта диска.
+    float limbOpt = 1.0 + 0.72 * pow(max(1.0 - ndv, 1e-5), 2.5);
+    float darkBoost = mix(1.0, 0.46, smoothstep(-0.14, 0.55, dot(n, sunDir)));
+
+    float coreEnergy = mainCore * arcKnots * (0.65 + 0.60 * bandSpec + kickRim)
+                     + innerArc * (0.48 + 0.42 * bandSpec)
+                     + footprint * 1.15;
+    float softEnergy = mainHalo * (0.60 + 0.45 * arcKnots) + innerGlow;
+
+    vec3 aurBase = pal(uChordHue + 0.36 + er * 0.85 + ang * 0.03);
+    vec3 aurHot  = mix(palBright(), vec3(0.88, 0.96, 1.0), 0.32);
+    vec3 aurCol  = aurBase * softEnergy * 0.72
+                 + mix(aurBase, aurHot, clamp(coreEnergy * 0.55, 0.0, 0.85)) * coreEnergy * 0.95;
+
+    return aurCol * aurDrive * limbOpt * darkBoost * 0.68 * music;
+}
+
+// Едва заметное атмосферное свечение сияния на высоте ~1.5% радиуса над самым краем северного горизонта.
+vec3 evalPolarAuroraLimb(vec3 ro, vec3 rd, vec3 sunDir, float tAtmo) {
+    if (music < 0.02) return vec3(0.0);
+    vec2 hitAur = rayPlanet(ro, rd, R_AURORA);
+    if (hitAur.y <= 0.0) return vec3(0.0);
+    vec3 midPt = ro + rd * (0.5 * (max(hitAur.x, 0.0) + hitAur.y));
+    vec3 sMid = vec3(midPt.x, midPt.y * R_OBLATE, midPt.z);
+    float rS = length(sMid);
+    vec3 nMid = sMid / max(rS, 1e-4);
+    float rimDist = (rS - R_PLANET) / (R_AURORA - R_PLANET);
+    float shell = exp(-max(rimDist, 0.0) * 5.2);
+    return evalPolarAuroraSurface(nMid, sunDir, tAtmo, 0.08) * shell * 0.55;
 }
 
 // ---------- Анизотропные зернистые кольца (выглядят собранными из миллионов камней!) ----------
@@ -368,8 +835,8 @@ vec3 polarGrainCell(float r, float ang, float cellR, float cellS, vec2 sun2D, fl
     float albedoVar = 0.50 + 0.94 * h3;
     float shade = microLit * albedoVar;
 
-    // Редкие ледяные искорки на острых гранях, поймавших Солнце.
-    float glint = step(0.92, h0) * smoothstep(0.32, 0.86, side) * mask;
+    // Редкие яркие ледяные искорки на острых гранях, поймавших Солнце.
+    float glint = step(0.86, h0) * smoothstep(0.05, 0.65, side) * mask;
 
     return vec3(mask, shade, glint);
 }
@@ -419,6 +886,7 @@ vec4 evalGranularRingStratum(
     // 4 угловых мип-сэмпла через цикл с ZERO (компилируется 1 копия polarGrainCell вместо 12!).
     vec3 gLin = vec3(0.0);
     float peakMax = 0.0;
+    float glintMax = 0.0;
     float wSqSum = 0.0;
     for (int k = ZERO; k < 4; k++) {
         float cR = (k == 1 || k == 3) ? cR1 : cR0;
@@ -427,6 +895,7 @@ vec4 evalGranularRingStratum(
         vec3 g = polarGrainCell(r, ang, cR, cS, sun2D, layerSeed);
         gLin += g * w;
         peakMax = max(peakMax, g.x * w);
+        glintMax = max(glintMax, g.z * smoothstep(0.15, 0.55, w));
         wSqSum += w * w;
     }
 
@@ -435,7 +904,7 @@ vec4 evalGranularRingStratum(
     float grainMask  = clamp(0.18 + (gLin.x - 0.18) * varNorm, 0.0, 1.0);
     float grainShade = clamp(0.84 + (gLin.y - 0.84) * varNorm, 0.22, 1.55);
     float peakMask   = peakMax * varNorm;
-    float grainGlint = gLin.z * varNorm;
+    float grainGlint = glintMax;
 
     // Тонкий орбитальный сгустковый рельеф (self-gravity wakes Сатурна) для живой каменной «сыпучести».
     float wake = noise(vec2(r * 4.2 + layerSeed * 3.1, sin(ang * 22.0) * 1.6 + cos(ang * 22.0) * 1.6));
@@ -459,12 +928,28 @@ vec4 evalGranularRingStratum(
 
     float shadow = planetShadow(pos, sunDir);
 
+    // 4. Медленные музыкальные «волны плотности» по радиусу колец (из истории спектра за ~2.4 с).
+    float specBand = clamp(x * 0.84 + 0.05, 0.02, 0.96);
+    float waveAge = x * 2.4;
+    float specSmooth = 0.60 * spectrumAt(specBand, waveAge) + 0.40 * spectrumAt(specBand, waveAge + 0.20);
+    float waveGlow = smoothstep(0.06, 0.82, specSmooth) * (0.42 + 0.58 * uEnergy) * music;
+
     vec3 baseCol = ringAlbedoColor(iceMix, x);
+    // Проходящие по кольцам музыкальные волны дополнительно подсвечивают полосу ярким акцентом палитры.
+    vec3 ringPal = mix(pal(uChordHue + x * 0.35), palBright(), 0.35);
+    baseCol = mix(baseCol, ringPal, clamp(0.28 * waveGlow, 0.0, 0.42));
     vec3 sunCol = vec3(1.0, 0.95, 0.87);
 
-    vec3 col = baseCol * sunCol * (0.48 + 0.62 * bandDensity) * effectiveShade * (0.025 + 0.975 * shadow);
-    // Крошечные солнечные искры на ледяных гранях освещённого кольца.
-    col += vec3(1.0, 0.97, 0.91) * grainGlint * shadow * (0.35 + 0.55 * iceMix) * (0.35 + 0.65 * nearEmergence);
+    float waveLift = 1.0 + 0.48 * waveGlow;
+    float eclipseGlow = 0.025 + 0.038 * waveGlow;
+    vec3 col = baseCol * sunCol * (0.48 + 0.62 * bandDensity) * effectiveShade * waveLift * (eclipseGlow + (1.0 - eclipseGlow) * shadow);
+
+    // 5. Кристаллические ледяные искорки на верхах и мелодии (выходят выше порога bloom -> живые алмазные блики!).
+    float glintPhase = 0.5 + 0.5 * sin(uTime * 4.5 + r * 23.0 + ang * 37.0);
+    float glintFlash = smoothstep(0.45, 0.98, glintPhase) * grainGlint;
+    float sparkleDrive = 0.25 + music * (1.85 * uHigh + 1.15 * uMelody + 0.85 * uOnset);
+    vec3 glintCol = mix(vec3(1.0, 0.98, 0.94), palBright(), 0.40);
+    col += glintCol * glintFlash * sparkleDrive * shadow * (0.45 + 0.55 * iceMix) * (0.40 + 0.60 * nearEmergence);
 
     float opticalDepth = env * (0.36 + 0.68 * bandDensity) * (0.72 + 0.28 * densBias);
     float alpha = clamp(opticalDepth * effectiveCoverage * layerWeight * 0.96, 0.0, 0.96);
@@ -487,17 +972,25 @@ vec3 shadeStone(vec3 wp, vec3 wn, vec3 rd, vec3 sunDir, float iceMask, float rou
     // Жёсткий космический солнечный свет (без рассеянного неба -> глубокие резкие тени!).
     float sunLit = smoothstep(0.0, 0.06, ndl) * pow(max(ndl, 1e-5), 0.84) * pShadow;
 
-    // Сдержанный кристаллический блик на ледяных сколах.
+    // Кристаллические блики и ледяные микро-искорки на острых сколах ближних астероидов (оживают на верхах!).
     vec3 hVec = normalize(sunDir - rd);
-    float spec = pow(max(dot(wn, hVec), 1e-5), 34.0) * (0.05 + 0.26 * iceMask) * pShadow * ao;
+    float specBase = pow(max(dot(wn, hVec), 1e-5), 22.0) * (0.08 + 0.34 * iceMask);
+    // Тонкие кристаллические искорки на освещённой грани камня (реагируют на uHigh / uMelody / uOnset).
+    float flake = noise(wp.xy * 18.0 + wp.z * 11.0 + wn.xy * 6.0);
+    float iceFlake = smoothstep(0.76, 0.96, flake) * smoothstep(0.12, 0.65, ndl)
+                   * (0.12 + music * (1.35 * uHigh + 0.80 * uMelody + 0.55 * uOnset)) * (0.35 + 0.65 * iceMask);
+    float spec = (specBase * (1.0 + music * (1.25 * uHigh + 0.60 * uMelody)) + iceFlake * 1.45) * pShadow * ao;
 
-    // Тёплый рассеянный отсвет от освещённого диска Сатурна на теневой стороне астероида.
+    // Отсвет от диска Сатурна на теневой стороне астероида (в цветах палитры и баса).
     vec3 toPlanet = normalize(-wp);
-    float planetBounce = max(dot(wn, toPlanet), 0.0) * 0.048 * smoothstep(-0.3, 0.6, dot(-toPlanet, sunDir) + 0.5);
+    float planetBounce = max(dot(wn, toPlanet), 0.0) * (0.055 + 0.045 * music * uBass)
+                       * smoothstep(-0.3, 0.6, dot(-toPlanet, sunDir) + 0.5);
+    vec3 bounceTint = mix(vec3(0.80, 0.72, 0.58), pal(uChordHue), 0.55);
 
     vec3 sunCol = vec3(1.0, 0.95, 0.87);
-    return stoneCol * (sunCol * sunLit * 1.48 + vec3(0.80, 0.72, 0.58) * planetBounce + vec3(0.004))
-         + sunCol * spec * 0.42;
+    vec3 specCol = mix(sunCol, palBright(), 0.38);
+    return stoneCol * (sunCol * sunLit * 1.48 + bounceTint * planetBounce + vec3(0.004))
+         + specCol * spec * 0.58;
 }
 
 // ---------- Слой 1 (ближний план): угловатые 3D-глыбы со сколами и вогнутыми кратерами ----------
@@ -979,12 +1472,13 @@ vec4 sampleRingStratum(
     return sc;
 }
 
-// ---------- Главный рендер ----------
+// ---------- Проход 2: 3D-сцена Орбиты (натягивает живой «Эфир» из uFrame на планету!) ----------
 
-vec3 render(vec2 uv) {
+vec3 present(vec2 uv) {
     vec2 p = aspectPos(uv);
-    // Ровное линейное время без ускорения от громкости музыки (ползунок speed работает напрямую).
+    // Ровное линейное время полёта (speed) и отдельная скорость течения облаков/вихрей (clouds).
     float t = uTime * speed;
+    float tAtmo = uTime * clouds;
 
     // Синхронное орбитальное движение колец и всех 3D-астероидов.
     float orbitAng = t * 0.036;
@@ -1047,16 +1541,23 @@ vec3 render(vec2 uv) {
     if (tMidS > tPlanet && cMidS.a > 0.002) col = mix(col, cMidS.rgb, cMidS.a);
     if (tNear > tPlanet && cNear.a > 0.002) col = mix(col, cNear.rgb, cNear.a);
 
-    // 5. Сатурн и его тончайшая освещённая атмосфера.
+    // 5. Сатурн, тончайшая атмосфера и полярное сияние прямо в верхнем слое полюса.
     if (hitP.x > 0.0) {
-        col = shadePlanet(ro + rd * hitP.x, rd, sunDir, t);
+        vec3 hitPos = ro + rd * hitP.x;
+        vec3 nP = normalize(vec3(hitPos.x, hitPos.y * R_OBLATE * R_OBLATE, hitPos.z));
+        float ndvP = max(dot(nP, -rd), 0.0);
+        col = shadePlanet(hitPos, rd, sunDir, tAtmo)
+            + evalPolarAuroraSurface(nP, sunDir, tAtmo, ndvP);
     } else if (hitA.x > 0.0) {
         vec3 midPt = ro + rd * (0.5 * (max(hitA.x, 0.0) + hitA.y));
         vec3 sMid = vec3(midPt.x, midPt.y * R_OBLATE, midPt.z);
+        vec3 nMid = normalize(sMid);
         float rimDist = (length(sMid) - R_PLANET) / (R_ATMO - R_PLANET);
         float shell = exp(-max(rimDist, 0.0) * 7.2);
-        float sunLit = smoothstep(-0.06, 0.44, dot(normalize(sMid), sunDir));
-        col += vec3(0.74, 0.84, 0.96) * shell * sunLit * 0.26;
+        float sunLit = smoothstep(-0.06, 0.44, dot(nMid, sunDir));
+        vec3 atmoHaloCol = mix(vec3(0.74, 0.84, 0.96), mix(pal(uChordHue + 0.26), palBright(), 0.45), 0.64);
+        col += atmoHaloCol * shell * sunLit * (0.28 + 0.16 * music * (uBass * 0.7 + uEnergy * 0.3));
+        col += evalPolarAuroraLimb(ro, rd, sunDir, tAtmo);
     }
 
     // 6. Трассируем 3D-астероиды; shadeStone вызывается РОВНО ОДИН РАЗ для ближайшего камня!
