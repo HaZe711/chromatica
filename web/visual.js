@@ -693,7 +693,8 @@ function smoothAudio(dt) {
   }
 }
 
-const history = { head: 0, carry: 0 };
+// cpu — копия текстуры истории для расчётов в JS (энергия акцентов «Изображения»).
+const history = { head: 0, carry: 0, cpu: new Float32Array(SPECTRUM_BINS * HISTORY_ROWS) };
 
 function pushHistory(dt) {
   history.carry += dt * HISTORY_RATE;
@@ -702,8 +703,26 @@ function pushHistory(dt) {
   gl.bindTexture(gl.TEXTURE_2D, historyTexture);
   for (let i = 0; i < rows; i++) {
     history.head = (history.head + 1) % HISTORY_ROWS;
+    history.cpu.set(audio.spectrum, history.head * SPECTRUM_BINS);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, history.head, SPECTRUM_BINS, 1, gl.RED, gl.FLOAT, audio.spectrum);
   }
+}
+
+// То же, что spectrumAt в шейдере: линейно между полосами и между строками истории.
+function historyAt(x, age) {
+  const bin = Math.min(Math.max(x, 0), 1) * (SPECTRUM_BINS - 1);
+  const b0 = Math.floor(bin), b1 = Math.min(b0 + 1, SPECTRUM_BINS - 1), fb = bin - b0;
+  const row = history.head - age * HISTORY_RATE;
+  const r0 = Math.floor(row), fr = row - r0;
+  const at = (r, b) => history.cpu[(((r % HISTORY_ROWS) + HISTORY_ROWS) % HISTORY_ROWS) * SPECTRUM_BINS + b];
+  const lo = at(r0, b0) + (at(r0, b1) - at(r0, b0)) * fb;
+  const hi = at(r0 + 1, b0) + (at(r0 + 1, b1) - at(r0 + 1, b0)) * fb;
+  return lo + (hi - lo) * fr;
+}
+
+function imageSound() {
+  const now = performance.now() / 1000;
+  return { spectrumAt: historyAt, drops: music.drops.map(d => ({ seed: d.seed, age: now - d.time, strength: d.strength })) };
 }
 
 // ---------- сцены ----------
@@ -1057,7 +1076,7 @@ async function watchScene() {
 // Сцены подхватываются на лету, а код самого экрана — нет: если поменялся
 // какой-то из его скриптов, страница перезагружается, иначе новые сцены
 // работали бы на старом движке.
-const CODE_FILES = ["/static/visual.js", "/static/ui.js", "/static/visual.css", "/static/palette-ui.css", "/static/image-scene.js", "/static/image-tools.js", "/static/palette-ui.js"];
+const CODE_FILES = ["/static/visual.js", "/static/ui.js", "/static/visual.css", "/static/palette-ui.css", "/static/image-scene.js", "/static/image-analysis.js", "/static/image-worker.js", "/static/image-tools.js", "/static/palette-ui.js"];
 const codeVersions = new Map();
 
 async function watchCode() {
@@ -1143,7 +1162,7 @@ function frame(now) {
   pushHistory(elapsed);  // история идёт по реальному времени, иначе при редких кадрах в ней дыры
 
   const scene = scenes.current;
-  imageScene.tick(dt, scene?.name === "image");
+  imageScene.tick(dt, scene?.name === "image", scene?.name === "image" ? imageSound() : null);
   const imageBindings = scene?.name === "image" ? imageScene.bindings() : null;
   const imageNote = document.getElementById("image-note");
   if (imageNote) {

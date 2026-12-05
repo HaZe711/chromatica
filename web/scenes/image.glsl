@@ -26,9 +26,10 @@ uniform sampler2D uImage, uOldImage;
 uniform float uImageAspect, uOldImageAspect, uImageMix, uImageReady;
 #define SPOTS 5
 uniform vec3 uSpotColors[SPOTS], uOldSpotColors[SPOTS];
-uniform float uSpotHues[SPOTS], uOldSpotHues[SPOTS];
 uniform float uSpotStrengths[SPOTS], uOldSpotStrengths[SPOTS];
-uniform float uSpotBands[SPOTS], uOldSpotBands[SPOTS];
+// Энергия акцентов на этом кадре (своя полоса спектра + перебор на ударах):
+// одинакова для всех пикселей, поэтому считается в JS (image-analysis.js).
+uniform float uSpotEnergy[SPOTS], uOldSpotEnergy[SPOTS];
 uniform float imageFit;
 uniform vec2 imageFocus;
 
@@ -82,36 +83,13 @@ float spotMask(vec3 c, vec3 spot, float soft) {
          * smoothstep(0.14, 0.36, x.y) * smoothstep(0.08, 0.24, x.z);
 }
 
-float bandAt(float band, float age) {
-    return (spectrumAt(band - 0.04, age) + spectrumAt(band, age) + spectrumAt(band + 0.04, age)) / 3.0;
-}
-
-float spotEnergy(int k, float band, float found) {
-    // Сочетание отклика на свою полосу спектра и ритмического перебора на ударах.
-    float now = bandAt(band, 0.0);
-    float usual = (bandAt(band, 0.5) + bandAt(band, 1.0) + bandAt(band, 1.5)) / 3.0;
-    float rise = max(now - bandAt(band, 0.22), 0.0);
-    float spec = clamp(smoothstep(0.03, 0.24, now - usual) + 2.2 * rise, 0.0, 1.3);
-
-    float hit = 0.0;
-    if (found > 0.5) {
-        for (int i = 0; i < DROPS; i++) {
-            vec4 d = uDrops[i];
-            if (d.w < 0.5 || d.y > 2.2) continue;
-            float cycle = floor(d.x / found);
-            float shift = floor(hash12(vec2(cycle, 5.3)) * found);
-            int pick = int(mod(mod(d.x, found) + shift, found));
-            if (pick == k) hit = max(hit, exp(-d.y * 2.0) * (0.45 + 0.85 * d.z));
-        }
-    }
-    return max(spec * 0.75, hit);
-}
-
 // Объёмные световые лучи (crepuscular rays), вытекающие из ярких точек самой картинки.
 vec3 godRays(sampler2D tex, vec2 q, float t) {
     vec2 lightSrc = vec2(0.5 + 0.16 * sin(t * 0.23), 0.62 + 0.12 * cos(t * 0.19));
     vec2 delta = (q - lightSrc) * (1.0 / 14.0) * 0.48;
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 41.0);
+    // Статичный сдвиг выборок (interleaved gradient noise): сглаживает ступеньки,
+    // но не мерцает от кадра к кадру, как случайный шум по времени.
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec2 cur = q - delta * jitter;
     vec3 sum = vec3(0.0);
     float weight = 1.0;
@@ -161,7 +139,7 @@ vec3 atmosphericDust(vec2 uv, vec3 colors[SPOTS], float strengths[SPOTS], float 
     return outCol;
 }
 
-vec3 processImage(sampler2D tex, float ratio, vec3 colors[SPOTS], float strengths[SPOTS], float bands[SPOTS], vec2 uv, float t) {
+vec3 processImage(sampler2D tex, float ratio, vec3 colors[SPOTS], float strengths[SPOTS], float energy[SPOTS], vec2 uv, float t) {
     vec3 q = imageCoord(uv, ratio);
     if (q.z < 0.5) {
         // Режим «Показать целиком»: мягкая атмосферная подложка и деликатная тень рамки.
@@ -185,11 +163,9 @@ vec3 processImage(sampler2D tex, float ratio, vec3 colors[SPOTS], float strength
     // 1. Живые акцентные цвета: мягкая подсветка изнутри без агрессивной перекраски.
     float env = 0.0;
     vec3 haloGlow = vec3(0.0);
-    float found = 0.0;
-    for (int k = 0; k < SPOTS; k++) found += step(1e-4, strengths[k]);
     for (int k = 0; k < SPOTS; k++) {
         if (strengths[k] <= 0.0) continue;
-        float e = spotEnergy(k, bands[k], found);
+        float e = energy[k];
         float m = spotMask(c, colors[k], 0.0) * strengths[k];
         env = max(env, m * e);
         haloGlow += colors[k] * spotMask(blurred, colors[k], 1.0) * strengths[k] * e;
@@ -240,13 +216,17 @@ vec3 render(vec2 uv) {
     float t = uSceneTime * 0.35;
 
     // Плавный кинематографичный проплыв (Ken Burns) + мягкое дыхание на бас и бочку.
-    float zoom = motion * (0.035 + 0.02 * sin(t * 0.45) + 0.014 * uBass + 0.012 * uKick);
-    vec2 pan = motion * 0.014 * vec2(sin(t * 0.32), cos(t * 0.27));
+    float zoomBase = motion * (0.035 + 0.02 * sin(t * 0.45));
+    float zoom = zoomBase + motion * (0.014 * uBass + 0.012 * uKick);
+    // Сдвиг не больше запаса от приближения, иначе в режиме «заполнить»
+    // край картинки заходит в кадр и по краю экрана проступает подложка.
+    float panRoom = 0.5 * zoomBase / (1.0 + zoomBase);
+    vec2 pan = min(motion * 0.014, 0.95 * panRoom) * vec2(sin(t * 0.32), cos(t * 0.27));
     vec2 iuv = 0.5 + (uv - 0.5) / (1.0 + zoom) + pan;
 
-    vec3 col = processImage(uImage, uImageAspect, uSpotColors, uSpotStrengths, uSpotBands, iuv, t);
+    vec3 col = processImage(uImage, uImageAspect, uSpotColors, uSpotStrengths, uSpotEnergy, iuv, t);
     if (uImageMix < 0.999) {
-        vec3 oldCol = processImage(uOldImage, uOldImageAspect, uOldSpotColors, uOldSpotStrengths, uOldSpotBands, iuv, t);
+        vec3 oldCol = processImage(uOldImage, uOldImageAspect, uOldSpotColors, uOldSpotStrengths, uOldSpotEnergy, iuv, t);
         col = mix(oldCol, col, uImageMix);
     }
 

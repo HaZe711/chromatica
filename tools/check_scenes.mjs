@@ -36,6 +36,12 @@ globalThis.sceneCheck = {
   },
   part(value) { music.partCount = value; },
   imageStatus() { return {scene:scenes.current?.name,contextLost:gl.isContextLost(),message:imageScene.message, ...imageScene.bindings().uniforms}; },
+  imageKick() {
+    music.drops.push({seed: ++music.dropSeed, time: performance.now()/1000, strength: 1, band: 0.2, accent: 1});
+    for (let i = 0; i < 6; i++) frame(performance.now());
+    const u = imageScene.bindings().uniforms;
+    return {decoder: imageScene.decoder, energy: Math.max(...u.uSpotEnergy.floats), strength: Math.max(...u.uSpotStrengths.floats)};
+  },
   particleSpread() {
     const target = scenes.current.particles.state[0];
     const data = new Float32Array(target.width * target.height * 4);
@@ -181,6 +187,10 @@ try {
     await advance(500);
     const imgStatus=await evaluate('sceneCheck.status()');
     if(imgStatus.error || imgStatus.gl) throw new Error('Image scene: '+JSON.stringify(imgStatus));
+    const kick=await evaluate('sceneCheck.imageKick()');
+    if(kick.decoder!=='worker') throw new Error('Image decoded outside worker: '+JSON.stringify(kick));
+    if(kick.strength>0 && !(kick.energy>0.3)) throw new Error('Image accents ignore drops: '+JSON.stringify(kick));
+    console.log('Image worker decode and accent energy: OK', JSON.stringify(kick));
     await evaluate(`(async()=>{const {imageAPI}=await import('/static/image-tools.js'); const s=await imageAPI(); await imageAPI('PATCH',{selected:s.items[1].id,fit:1});})()`);
     await waitImage('s=>s.uImageReady===1 && s.uImageAspect<1 && s.uImageMix===1 && s.imageFit===1');
     await writeFile(path.join(output,'image-portrait.png'),Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
