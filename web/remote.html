@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d14">
+  <title>Chromatica · Пульт</title>
+  <link rel="icon" type="image/png" href="/static/icon.png">
+  <link rel="stylesheet" href="/static/remote.css">
+</head>
+<body>
+  <div class="live-glow" aria-hidden="true"></div>
+
+  <header class="top-bar">
+    <div class="brand-row">
+      <div class="brand">
+        <span id="audio-dot" class="status-dot"></span>
+        <span class="brand-name">Chromatica</span>
+      </div>
+      <div class="top-meta">
+        <span id="clients-badge" class="pill">1 экран</span>
+        <a href="/?tv=1" class="pill pill-link" title="Открыть экран на этом устройстве">ТВ-экран</a>
+      </div>
+    </div>
+
+    <div class="transport">
+      <button type="button" id="btn-prev" class="nav-btn" aria-label="Предыдущая сцена">‹</button>
+      <div class="now-playing">
+        <span class="now-label">Сейчас на экране</span>
+        <strong id="scene-title">Подключение…</strong>
+      </div>
+      <button type="button" id="btn-next" class="nav-btn" aria-label="Следующая сцена">›</button>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="scenes" role="tab">Сцены</button>
+      <button type="button" class="tab" data-tab="params" role="tab">Параметры</button>
+      <button type="button" class="tab" data-tab="palette" role="tab">Палитра</button>
+    </nav>
+  </header>
+
+  <main class="content">
+    <section id="tab-scenes" class="tab-pane">
+      <div class="card auto-card">
+        <div class="card-row">
+          <span class="muted">Автосмена сцен</span>
+          <select id="auto-interval" class="select-ctrl" hidden aria-label="Интервал автосмены">
+            <option value="30">30 с</option>
+            <option value="60">1 мин</option>
+            <option value="120">2 мин</option>
+            <option value="300">5 мин</option>
+            <option value="600">10 мин</option>
+          </select>
+        </div>
+        <div id="auto-mode" class="seg">
+          <button type="button" data-mode="off">Выкл</button>
+          <button type="button" data-mode="timer">Таймер</button>
+          <button type="button" data-mode="section">По частям</button>
+        </div>
+      </div>
+
+      <div id="scene-list" class="scene-list"></div>
+    </section>
+
+    <section id="tab-params" class="tab-pane" hidden>
+      <div class="params-head">
+        <span id="params-scene-name" class="muted">Параметры сцены</span>
+        <button type="button" id="btn-reset-params" class="ghost-btn" hidden>Сбросить</button>
+      </div>
+      <div id="params-list" class="params-list"></div>
+      <div id="params-empty" class="empty-card" hidden>У этой сцены нет дополнительных параметров.</div>
+    </section>
+
+    <section id="tab-palette" class="tab-pane" hidden>
+      <div class="card">
+        <div class="card-row">
+          <span class="muted">Живая палитра</span>
+          <label class="switch">
+            <input id="pal-adaptive" type="checkbox">
+            <span>Подстраивать под музыку</span>
+          </label>
+        </div>
+        <div class="live-swatch"></div>
+      </div>
+      <div id="palette-list" class="palette-list"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/remote.js"></script>
+</body>
+</html>

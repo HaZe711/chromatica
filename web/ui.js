@@ -9,6 +9,7 @@ const ICONS = {
   next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
   tune: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.2" fill="currentColor"/><circle cx="15" cy="17" r="2.2" fill="currentColor"/></svg>',
   images: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-7 7"/></svg>',
+  tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="13" rx="2.5"/><path d="M8 20.5h8M12 17.5v3"/></svg>',
   fs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>',
   fsExit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
@@ -212,7 +213,9 @@ export function setRangeFill(input) {
   input.style.setProperty("--pct", `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`);
 }
 
-export function createScreenUI({ send, onSelectScene, onStepScene, onToggleFullscreen, onResetParams, paletteUI }) {
+export function createScreenUI({
+  send, onSelectScene, onStepScene, onToggleFullscreen, onResetParams, onQualityMode, onToggleCleanMode, paletteUI,
+}) {
   const $ = (id) => document.getElementById(id);
 
   // Расставляем SVG-иконки
@@ -220,6 +223,7 @@ export function createScreenUI({ send, onSelectScene, onStepScene, onToggleFulls
   $("btn-next").innerHTML = ICONS.next;
   $("btn-tune").innerHTML = ICONS.tune;
   $("btn-images").innerHTML = ICONS.images;
+  $("btn-tv").innerHTML = ICONS.tv;
   $("btn-fs").innerHTML = ICONS.fs;
   document.querySelectorAll("[data-close]").forEach((btn) => { btn.innerHTML = ICONS.close; });
 
@@ -233,6 +237,7 @@ export function createScreenUI({ send, onSelectScene, onStepScene, onToggleFulls
     palette: { el: $("panel-palette"), btn: $("btn-palette") },
     tune: { el: $("panel-tune"), btn: $("btn-tune") },
     images: { el: $("panel-images"), btn: $("btn-images") },
+    tv: { el: $("panel-tv"), btn: $("btn-tv") },
   };
 
   let activePanel = null;
@@ -265,9 +270,42 @@ export function createScreenUI({ send, onSelectScene, onStepScene, onToggleFulls
   $("btn-palette").onclick = () => openPanel("palette");
   $("btn-tune").onclick = () => openPanel("tune");
   $("btn-images").onclick = () => openPanel("images");
+  $("btn-tv").onclick = () => openPanel("tv");
   $("btn-fs").onclick = () => onToggleFullscreen();
   $("params-reset").onclick = () => onResetParams();
   document.querySelectorAll("[data-close]").forEach((btn) => { btn.onclick = closePanels; });
+
+  // Панель «ТВ и экраны»
+  const tvQuality = $("tv-quality");
+  tvQuality.querySelectorAll("button").forEach((btn) => {
+    btn.onclick = () => onQualityMode?.(btn.dataset.quality);
+  });
+  $("tv-clean-btn").onclick = () => onToggleCleanMode?.(true);
+  $("tv-popup-btn").onclick = () => window.open("/?tv=1", "_blank", "noopener");
+
+  async function copyUrl(text, btn) {
+    if (!text) return;
+    const prev = btn.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = "Скопировано";
+    } catch {
+      btn.textContent = "Не удалось";
+    }
+    setTimeout(() => { btn.textContent = prev; }, 1400);
+  }
+  $("tv-copy-screen").onclick = () => copyUrl($("tv-url-screen").textContent, $("tv-copy-screen"));
+  $("tv-copy-remote").onclick = () => copyUrl($("tv-url-remote").textContent, $("tv-copy-remote"));
+  $("tv-lan-cmd").onclick = () => {
+    navigator.clipboard?.writeText("start.bat --lan").catch(() => {});
+  };
+
+  function screensLabel(n) {
+    const mod10 = n % 10, mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return `${n} экран`;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} экрана`;
+    return `${n} экранов`;
+  }
 
   document.addEventListener("fullscreenchange", () => {
     $("btn-fs").innerHTML = document.fullscreenElement ? ICONS.fsExit : ICONS.fs;
@@ -509,6 +547,31 @@ export function createScreenUI({ send, onSelectScene, onStepScene, onToggleFulls
       if (msg.device) {
         $("audio-device").textContent = `${msg.device} · ${Math.round((msg.sample_rate || 48000) / 1000)} кГц`;
       }
+      const lanOn = !!msg.lan_enabled;
+      const tvUrl = msg.tv_url || `${location.origin}/?tv=1`;
+      const remoteUrl = msg.remote_url || `${location.origin}/remote`;
+      $("tv-url-screen").textContent = tvUrl;
+      $("tv-url-remote").textContent = remoteUrl;
+      $("tv-open-screen").href = tvUrl;
+      $("tv-open-remote").href = remoteUrl;
+      const badge = $("tv-lan-badge");
+      badge.textContent = lanOn ? "Wi-Fi активен" : "Только ПК";
+      badge.classList.toggle("online", lanOn);
+      $("tv-lan-hint").hidden = lanOn;
+    },
+    setClients(count) {
+      const n = Math.max(1, Number(count) || 1);
+      $("tv-clients").textContent = screensLabel(n);
+      $("btn-tv").classList.toggle("hinted", n > 1);
+    },
+    setQualityMode(mode, scale) {
+      tvQuality.querySelectorAll("button").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.quality === mode);
+      });
+      $("tv-scale-note").textContent = `${Math.round((scale || 1) * 100)}%`;
+    },
+    setCleanMode(enabled) {
+      $("tv-clean-btn").textContent = enabled ? "Вернуть меню (H)" : "Чистый экран (без меню)";
     },
     setPaletteState(msg) {
       if (msg.presets) {

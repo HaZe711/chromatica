@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -26,6 +27,7 @@ SCREEN_MODES = ("off", "timer", "section")
 MIN_SCENE_TIME = 20.0  # в режиме «на смене части» сцена держится не меньше
 
 log = logging.getLogger(__name__)
+SCREEN_TIMER_KEY = web.AppKey("screen_timer", asyncio.Task)
 
 
 class _Client:
@@ -93,6 +95,73 @@ class Hub:
             client.put(text, slot)
 
 
+PARAM_RE = re.compile(
+    r"^//\s*param\s*:\s*(\w+)\s*=\s*([-\d.]+)\s*\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]\s*(.+?)\s*$",
+    re.MULTILINE,
+)
+AUTO_RE = re.compile(r"\s+auto=(-?)(\w+)(?::([-\d.]+)\.\.([-\d.]+))?\s*$")
+
+
+def parse_scene_params(source: str) -> list[dict]:
+    """Разбирает строки `// param: name = val [min, max] Подпись [auto=...]` из .glsl."""
+    params: list[dict] = []
+    for m in PARAM_RE.finditer(source):
+        label = m.group(5)
+        auto = None
+        am = AUTO_RE.search(label)
+        if am:
+            label = label[: am.start()].strip()
+            auto = {
+                "source": am.group(2),
+                "invert": am.group(1) == "-",
+                "from": float(am.group(3)) if am.group(3) is not None else float(m.group(3)),
+                "to": float(am.group(4)) if am.group(4) is not None else float(m.group(4)),
+            }
+        entry: dict = {
+            "name": m.group(1),
+            "value": float(m.group(2)),
+            "min": float(m.group(3)),
+            "max": float(m.group(4)),
+            "label": label,
+        }
+        if auto is not None:
+            entry["auto"] = auto
+        params.append(entry)
+    return params
+
+
+def clamp_param_value(value: float, spec: dict | None) -> float:
+    """Проверяет значение параметра сцены: только конечные числа, в пределах [min, max]."""
+    if not math.isfinite(value):
+        raise ValueError(f"недопустимое значение параметра: {value}")
+    if spec is not None:
+        value = min(max(value, spec["min"]), spec["max"])
+    return value
+
+
+def load_scene_params(raw: object) -> dict[str, dict]:
+    """Читает сохранённые параметры сцен, отбрасывая битые записи."""
+    result: dict[str, dict] = {}
+    if not isinstance(raw, dict):
+        return result
+    for scene, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        values: dict[str, float] = {}
+        raw_values = entry.get("values")
+        for name, value in (raw_values.items() if isinstance(raw_values, dict) else []):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(number):
+                values[str(name)] = number
+        raw_auto = entry.get("auto")
+        auto = {str(k): bool(v) for k, v in (raw_auto.items() if isinstance(raw_auto, dict) else [])}
+        result[str(scene)] = {"values": values, "auto": auto}
+    return result
+
+
 def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
     """Шейдерные сцены: каждый .glsl в web/scenes.
 
@@ -108,6 +177,7 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
         title = re.search(r"^//\s*title\s*:\s*(.+)$", source, re.MULTILINE)
         palette = re.search(r"^//\s*palette\s*:\s*(.+)$", source, re.MULTILINE)
         palettes_line = re.search(r"^//\s*palettes\s*:\s*(.+)$", source, re.MULTILINE)
+        params = parse_scene_params(source)
         entry: dict = {
             "name": path.stem,
             "title": title.group(1).strip() if title else path.stem,
@@ -115,6 +185,8 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
         }
         if palettes_line:
             entry["palettes"] = [p.strip() for p in palettes_line.group(1).split(",") if p.strip()]
+        if params:
+            entry["params"] = params
         result.append(entry)
     return result
 
@@ -163,11 +235,14 @@ class Screen:
         self.save()
         return True
 
-    def next_scene(self) -> None:
+    def step_scene(self, delta: int) -> None:
         names = [s["name"] for s in list_scenes()]
         if names:
             i = names.index(self.current) if self.current in names else -1
-            self.show(names[(i + 1) % len(names)])
+            self.show(names[(i + delta) % len(names)])
+
+    def next_scene(self) -> None:
+        self.step_scene(1)
 
     def tick(self, features: Features) -> bool:
         """Раз в секунду: пора ли сменить сцену. True — сменили."""
@@ -249,9 +324,24 @@ def create_app(services: Services) -> web.Application:
     hub, settings, palettes = services.hub, services.settings, services.palettes
     screen = Screen(settings)
     frame_loop = FrameLoop(services.engine, palettes, hub, fps=services.fps)
+    remote_clients: set[web.WebSocketResponse] = set()  # пульты не считаются экранами
+    scene_params = load_scene_params(settings.get("scene_params"))
+
+    def params_message(scene_name: str, reset: bool = False) -> dict:
+        entry = scene_params.get(scene_name) or {"values": {}, "auto": {}}
+        msg: dict = {"type": "scene_params", "scene": scene_name, "values": entry["values"], "auto": entry["auto"]}
+        if reset:
+            msg["reset"] = True
+        return msg
+
+    def clients_message() -> dict:
+        return {"type": "clients", "count": sum(1 for ws in hub.clients if ws not in remote_clients)}
 
     async def visual(request: web.Request) -> web.FileResponse:
         return web.FileResponse(WEB_DIR / "visual.html")
+
+    async def remote(request: web.Request) -> web.FileResponse:
+        return web.FileResponse(WEB_DIR / "remote.html")
 
     async def scenes(request: web.Request) -> web.Response:
         return web.json_response(list_scenes())
@@ -263,7 +353,11 @@ def create_app(services: Services) -> web.Application:
         await ws.send_str(palette_state_message(palettes))
         await ws.send_str(palette_message(frame_loop.palette))
         await ws.send_str(json.dumps(screen.state(), ensure_ascii=False))
+        await ws.send_json({"type": "scene_params_all", "scenes": scene_params})
+        if request.query.get("role") == "remote":
+            remote_clients.add(ws)
         hub.add(ws)
+        hub.send(clients_message())
         try:
             async for message in ws:
                 if message.type != WSMsgType.TEXT:
@@ -274,6 +368,8 @@ def create_app(services: Services) -> web.Application:
                     log.warning("Некорректная команда %r: %s", message.data[:200], error)
         finally:
             hub.remove(ws)
+            remote_clients.discard(ws)
+            hub.send(clients_message())
         return ws
 
     def handle_command(command: dict) -> None:
@@ -282,6 +378,33 @@ def create_app(services: Services) -> web.Application:
             handle_palette(kind, command)
         elif kind.startswith("screen_"):
             handle_screen(kind, command)
+        elif kind in ("scene_params", "scene_params_reset"):
+            handle_scene_params(kind, command)
+
+    def handle_scene_params(kind: str, command: dict) -> None:
+        scene_name = str(command.get("scene", "")).strip()
+        if not scene_name:
+            return
+        if kind == "scene_params_reset":
+            scene_params.pop(scene_name, None)
+            settings.set("scene_params", scene_params)
+            hub.send(params_message(scene_name, reset=True))
+            return
+        # Сначала проверяем всю команду, потом применяем: без частичных изменений.
+        info = next((s for s in list_scenes() if s["name"] == scene_name), None)
+        declared = {p["name"]: p for p in (info or {}).get("params", [])}
+        values: dict[str, float] = {}
+        if isinstance(command.get("values"), dict):
+            for k, v in command["values"].items():
+                values[str(k)] = clamp_param_value(float(v), declared.get(str(k)))
+        auto: dict[str, bool] = {}
+        if isinstance(command.get("auto"), dict):
+            auto = {str(k): bool(v) for k, v in command["auto"].items()}
+        entry = scene_params.setdefault(scene_name, {"values": {}, "auto": {}})
+        entry["values"].update(values)
+        entry["auto"].update(auto)
+        settings.set("scene_params", scene_params)
+        hub.send(params_message(scene_name))
 
     def sync_scene_palette(scene_name: str, fallback_palette: str = "") -> None:
         info = next((s for s in list_scenes() if s["name"] == scene_name), None)
@@ -336,6 +459,10 @@ def create_app(services: Services) -> web.Application:
             screen.next_scene()
             if screen.current:
                 sync_scene_palette(screen.current)
+        elif kind == "screen_prev":
+            screen.step_scene(-1)
+            if screen.current:
+                sync_scene_palette(screen.current)
         elif kind == "screen_auto":
             if command.get("mode") in SCREEN_MODES:
                 screen.mode = command["mode"]
@@ -356,10 +483,10 @@ def create_app(services: Services) -> web.Application:
     async def on_startup(app: web.Application) -> None:
         hub.loop = asyncio.get_running_loop()
         frame_loop.start()
-        app["screen_timer"] = asyncio.ensure_future(screen_timer())
+        app[SCREEN_TIMER_KEY] = asyncio.ensure_future(screen_timer())
 
     async def on_cleanup(app: web.Application) -> None:
-        app["screen_timer"].cancel()
+        app[SCREEN_TIMER_KEY].cancel()
         frame_loop.stop()
         for ws in list(hub.clients):
             hub.remove(ws)
@@ -369,12 +496,13 @@ def create_app(services: Services) -> web.Application:
     add_image_routes(app, settings)
     app.router.add_get("/", visual)
     app.router.add_get("/visual", visual)
+    app.router.add_get("/remote", remote)
     app.router.add_get("/api/scenes", scenes)
     app.router.add_get("/ws", websocket)
     app.router.add_static("/static", WEB_DIR)
 
     async def revalidate(request: web.Request, response: web.StreamResponse) -> None:
-        if request.path in ("/", "/visual") or request.path.startswith("/static/"):
+        if request.path in ("/", "/visual", "/remote") or request.path.startswith("/static/"):
             response.headers.setdefault("Cache-Control", "no-cache")
 
     app.on_response_prepare.append(revalidate)

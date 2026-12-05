@@ -69,7 +69,7 @@
       <div id="stats" class="stats"></div>
       <div id="audio-device" class="stats-sub"></div>
       <div class="keys-hint">
-        <kbd>←</kbd><kbd>→</kbd> сцены · <kbd>F</kbd> экран · <kbd>H</kbd> скрыть · <kbd>Space</kbd> меню
+        <kbd>←</kbd><kbd>→</kbd> сцены · <kbd>F</kbd> экран · <kbd>H</kbd> скрыть · <kbd>V</kbd> ТВ · <kbd>Space</kbd> меню
       </div>
     </div>
   </aside>
@@ -122,6 +122,70 @@
     </div>
   </section>
 
+  <section id="panel-tv" class="glass-panel panel-center panel-tv" hidden aria-label="ТВ и экраны">
+    <div class="panel-head">
+      <div class="panel-title-wrap">
+        <h2>ТВ и экраны</h2>
+        <span id="tv-clients" class="badge-muted"></span>
+      </div>
+      <button type="button" class="icon-close" data-close aria-label="Закрыть"></button>
+    </div>
+
+    <div class="tv-section">
+      <div class="tv-row-head">
+        <span class="tv-label">Качество рендера</span>
+        <span id="tv-scale-note" class="badge-muted">100%</span>
+      </div>
+      <div id="tv-quality" class="seg tv-seg">
+        <button type="button" data-quality="auto" title="Автоматически подстраивает разрешение под плавный FPS">Авто</button>
+        <button type="button" data-quality="high" title="Полное родное разрешение">Высокое</button>
+        <button type="button" data-quality="medium" title="Оптимально для ноутбуков и 4K-ТВ (~72%)">Среднее</button>
+        <button type="button" data-quality="low" title="Максимум плавности на встроенном браузере Smart TV (50%)">ТВ · Эко</button>
+      </div>
+    </div>
+
+    <div class="tv-section">
+      <span class="tv-label">Второй экран / HDMI / Moonlight</span>
+      <div class="tv-actions">
+        <button type="button" id="tv-clean-btn" class="ghost-btn">Чистый экран (без меню)</button>
+        <button type="button" id="tv-popup-btn" class="ghost-btn">Открыть чистое ТВ-окно ↗</button>
+      </div>
+    </div>
+
+    <div class="tv-section">
+      <div class="tv-row-head">
+        <span class="tv-label">Подключение по Wi-Fi (ТВ и пульт)</span>
+        <span id="tv-lan-badge" class="tv-status-pill">Только ПК</span>
+      </div>
+      <div id="tv-lan-hint" class="tv-hint">
+        Чтобы открыть экран на ТВ или пульт на телефоне по Wi-Fi, запустите Chromatica с флагом:
+        <code id="tv-lan-cmd">start.bat --lan</code>
+      </div>
+      <div class="tv-links">
+        <div class="tv-link-row">
+          <div class="tv-link-info">
+            <span class="tv-link-name">ТВ-экран (без меню)</span>
+            <code id="tv-url-screen" class="tv-url"></code>
+          </div>
+          <div class="tv-link-btns">
+            <button type="button" id="tv-copy-screen" class="mini-btn">Копировать</button>
+            <a id="tv-open-screen" class="mini-btn" target="_blank" rel="noopener">Открыть</a>
+          </div>
+        </div>
+        <div class="tv-link-row">
+          <div class="tv-link-info">
+            <span class="tv-link-name">Пульт для телефона</span>
+            <code id="tv-url-remote" class="tv-url"></code>
+          </div>
+          <div class="tv-link-btns">
+            <button type="button" id="tv-copy-remote" class="mini-btn">Копировать</button>
+            <a id="tv-open-remote" class="mini-btn" target="_blank" rel="noopener">Открыть</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Нижний плавающий док -->
   <nav id="hud" class="dock" aria-label="Управление визуализацией">
     <div id="audio-meter" class="audio-meter" title="Сигнал звука">
@@ -146,6 +210,7 @@
       </button>
       <button type="button" id="btn-tune" class="dock-icon" title="Параметры сцены (T)" aria-label="Параметры сцены"></button>
       <button type="button" id="btn-images" class="dock-icon" title="Коллекция изображений (I)" aria-label="Коллекция изображений"></button>
+      <button type="button" id="btn-tv" class="dock-icon" title="ТВ и экраны (V)" aria-label="ТВ и экраны"></button>
       <button type="button" id="btn-fs" class="dock-icon" title="Полный экран (F)" aria-label="Полный экран"></button>
     </div>
   </nav>

@@ -8,6 +8,7 @@
 // param: drift = 1.0 [0, 2.0] Облёт камеры
 // param: tilt = 0.08 [-0.5, 0.55] Базовая высота
 // param: glow = 1.0 [0.3, 1.8] Яркость
+// param: saturation = 1.0 [0, 1.8] Насыщенность диска auto=brightness:0.72..1.24
 // param: haze = 1.0 [0, 2.0] Туманность диска
 //
 // Чёрная дыра «Гаргантюа» с реальной гравитационной трассировкой лучей
@@ -24,6 +25,16 @@ const float ROUT = 11.8;
 const float DIST_BASE = 22.5; // ближе к горизонту + более широкий объектив -> мощная орбитальная 3D-перспектива
 const float FOCAL = 1.18;
 const int STEPS = 76;
+
+vec3 diskSaturation(vec3 color) {
+    if (saturation == 1.0) return color;
+
+    // Сохраняем яркость диска и ограничиваем усиление до неотрицательных RGB.
+    float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    float darkest = min(color.r, min(color.g, color.b));
+    float maxSaturation = luminance / max(luminance - darkest, 1e-6);
+    return mix(vec3(luminance), color, min(saturation, maxSaturation));
+}
 
 float smoothSpec(float band, float age) {
     float b = clamp(band, 0.02, 0.96);
@@ -54,12 +65,13 @@ vec3 diskLight(vec3 hit, vec3 vel, float t) {
     float dustLane = smoothstep(0.25, 0.78, fbm(vec2(rd * 0.9 - t * 0.05, ang * 1.5 + logR * 3.2)));
     float density = mix(filaments, filaments * (0.35 + 0.75 * dustLane), smoothstep(0.22, 0.85, x));
 
-    // Музыкальность диска: от центра наружу — бас -> середина -> верха, с историей ~2.2 с.
+    // Музыкальность диска: от центра наружу — бас -> середина -> верха,
+    // с более медленным проходом спектра по радиусу (до 3.8 с истории).
     float specBand = clamp(x * 0.85 + 0.08 * abs(sin(ang)), 0.02, 0.96);
-    float s = smoothSpec(specBand, x * 1.8);
+    float s = smoothSpec(specBand, x * 3.6);
     float innerPulse = exp(-x * 4.8) * (0.28 * uBass + 0.42 * uKick);
     float melRibbon = uMelody * smoothstep(0.18, 0.50, uPitchConf)
-                    * exp(-pow((x - mix(0.08, 0.68, uPitch)) * 6.5, 2.0)) * 0.55;
+                    * exp(-pow((x - mix(0.13, 0.49, uPitch)) * 6.5, 2.0)) * 0.55;
 
     float edges = smoothstep(0.0, 0.08, x) * (1.0 - smoothstep(0.62, 1.0, x));
     float bright = (0.14 + 0.88 * pow(s, 1.25) + innerPulse + melRibbon) * (0.36 + 1.05 * density) * edges;
@@ -77,12 +89,14 @@ vec3 diskLight(vec3 hit, vec3 vel, float t) {
         vec4 d = uDrops[i];
         if (d.w < 0.5 || d.y > 2.6) continue;
         float k = clamp(d.y / 2.6, 0.0, 1.0);
-        float rb = mix(ROUT * 0.86, RIN * 1.06, k * k);
-        float ab = hash12(vec2(d.x, 6.1)) * TAU + d.y * 2.1 * RIN / rb + t * 0.52 * pow(RIN / rb, 1.35);
+        float travel = k * 0.56;
+        float rb = mix(ROUT * 0.86, RIN * 1.06, travel * travel);
+        float ab = hash12(vec2(d.x, 6.1)) * TAU + d.y * 0.68 * RIN / rb + t * 0.52 * pow(RIN / rb, 1.35);
         float dr = (rd - rb) / (0.26 + 0.22 * d.z);
         float da = mod(atan(xz.y, xz.x) - ab + PI, TAU) - PI;
         float arc = (da * rb) / (1.15 + 1.4 * d.z);
-        float flare = exp(-(dr * dr + arc * arc)) * d.z * (1.0 - k * 0.55) * smoothstep(0.0, 0.08, d.y);
+        float envelope = smoothstep(0.0, 0.08, d.y) * (1.0 - smoothstep(0.55, 1.0, k));
+        float flare = exp(-(dr * dr + arc * arc)) * d.z * (1.0 - k * 0.55) * envelope;
         col += mix(pal(uChordHue + uDropBands[i] * 0.45), vec3(1.0, 0.96, 0.9), 0.48) * flare * 0.95;
     }
 
@@ -122,7 +136,7 @@ vec3 diskNebulaSample(vec3 pos, float rd, float t, out float alpha) {
     alpha = dens;
 
     // Тёплая плазма ближе к центру и плоскости, более глубокая цветная туманность выше и снаружи.
-    float s = smoothSpec(clamp(x * 0.9, 0.05, 0.95), x * 1.2);
+    float s = smoothSpec(clamp(x * 0.9, 0.05, 0.95), x * 3.0);
     vec3 coreCol = mix(pal(uChordHue + 0.08), vec3(1.0, 0.92, 0.84), 0.38);
     vec3 rimCol  = mix(pal(uChordHue + 0.44), palBright(), 0.30);
     float rimMix = clamp(x * 0.75 + abs(pos.y) / (thickness * 2.2), 0.0, 1.0);
@@ -183,10 +197,10 @@ vec3 cosmicSky(vec3 dir, float t) {
 vec3 render(vec2 uv) {
     vec2 p = aspectPos(uv);
     float t = uSceneTime;
+    float diskTime = t * 0.32;
     float dAmt = clamp(drift, 0.0, 2.0);
-    // Очень медленный, величественный ход по орбите (~в 4 раза спокойнее):
-    // передаёт колоссальный масштаб чёрной дыры и невесомость корабля.
-    float orbitT = uSceneTime * 0.038 * dAmt;
+    // Камера идёт по орбите в реальном времени, независимо от музыки и скорости диска.
+    float orbitT = uTime * 0.038 * dAmt;
 
     // Плавный наклонный 3D-облёт: очень медленное движение по азимуту (yaw),
     // плавнейший цикл смены высоты (сверху через плоскость диска вниз и обратно)
@@ -196,14 +210,12 @@ vec3 render(vec2 uv) {
     float elev = clamp(tilt + elevWave * min(dAmt, 1.25), -0.64, 0.72);
     float roll = (0.11 * cos(orbitT * 0.58 + 0.45) + 0.04 * sin(orbitT * 0.31)) * min(dAmt, 1.25);
 
-    // Плавная эллиптическая орбита + мягкое приближение на разгонах и дропах.
-    float orbitDist = DIST_BASE + 2.6 * cos(orbitT * 0.46 - 0.4) * min(dAmt, 1.2);
-    float dist = orbitDist - 2.8 * clamp(uDrop * 0.85 + uBuild * 0.35 + 0.20 * uEnergy, 0.0, 1.2) * (0.45 + 0.55 * min(dAmt, 1.0));
+    // Дистанция меняется только по плавной эллиптической орбите.
+    float dist = DIST_BASE + 2.6 * cos(orbitT * 0.46 - 0.4) * min(dAmt, 1.2);
 
     vec3 ro = dist * vec3(sin(yaw) * cos(elev), sin(elev), -cos(yaw) * cos(elev));
-    // Лёгкий орбитальный «взгляд вперёд по касательной», чтобы горизонт жил в кадре.
-    vec3 lookAt = vec3(cos(yaw) * 0.85, sin(orbitT * 0.42) * 0.55, sin(yaw) * 0.85) * min(dAmt, 1.0);
-    vec3 fwd = normalize(lookAt - ro);
+    // Оптическая ось камеры всегда проходит через центр чёрной дыры.
+    vec3 fwd = normalize(-ro);
     vec3 worldUp = vec3(0.0, 1.0, 0.0);
     vec3 right = normalize(cross(worldUp, fwd));
     vec3 up = cross(fwd, right);
@@ -215,6 +227,7 @@ vec3 render(vec2 uv) {
     vec3 pos = ro, vel = dir;
     float h2 = dot(cross(pos, vel), cross(pos, vel));
     vec3 col = vec3(0.0);
+    vec3 diskCol = vec3(0.0);
     float transmit = 1.0;
     float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 37.0);
     bool escaped = false;
@@ -268,9 +281,9 @@ vec3 render(vec2 uv) {
             float rd = length(next.xz);
             if (rd > RIN * 0.82 && rd < ROUT * 1.15) {
                 float dens;
-                vec3 nebCol = diskNebulaSample(next, rd, t, dens);
+                vec3 nebCol = diskNebulaSample(next, rd, diskTime, dens);
                 if (dens > 0.001) {
-                    col += transmit * nebCol * (dt * 0.11 * haze * glow);
+                    diskCol += transmit * nebCol * (dt * 0.11 * haze * glow);
                     transmit *= exp(-dens * dt * 0.075 * haze);
                 }
             }
@@ -300,8 +313,9 @@ vec3 render(vec2 uv) {
     }
 
     // Окрашиваем пересечения аккреционного диска вне цикла трассировки!
-    if (hitCount >= 1) col += tr1 * diskLight(hit1, vel1, t) * glow;
-    if (hitCount >= 2) col += tr2 * diskLight(hit2, vel2, t) * glow;
+    if (hitCount >= 1) diskCol += tr1 * diskLight(hit1, vel1, diskTime) * glow;
+    if (hitCount >= 2) diskCol += tr2 * diskLight(hit2, vel2, diskTime) * glow;
+    col += diskSaturation(diskCol);
 
     // Звёзды и галактическая туманность (уже искривлённые гравитацией чёрной дыры!).
     if (escaped) {

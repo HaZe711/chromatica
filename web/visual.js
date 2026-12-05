@@ -406,16 +406,83 @@ const imageScene = createImageScene(gl, blackTexture);
 
 let targets = null;  // { scene: [A, B], particles, present, mips: [...] }
 
+// ---------- режим ТВ / качество рендера ----------
+
+const URL_PARAMS = new URLSearchParams(location.search);
+const TV_URL_MODE = URL_PARAMS.get("tv") === "1" || URL_PARAMS.get("kiosk") === "1";
+const QUALITY_MODES = ["auto", "high", "medium", "low"];
+const AUTO_STEPS = [1.0, 0.78, 0.62, 0.50];
+
+function readInitialQuality() {
+  const fromUrl = URL_PARAMS.get("quality");
+  if (fromUrl && QUALITY_MODES.includes(fromUrl)) return fromUrl;
+  try {
+    const saved = localStorage.getItem("chromatica.quality");
+    if (saved && QUALITY_MODES.includes(saved)) return saved;
+  } catch {}
+  return TV_URL_MODE ? "auto" : "high";
+}
+
+let qualityMode = readInitialQuality();
+let autoStepIndex = TV_URL_MODE ? 1 : 0;  // в ?tv=1 стартуем с комфортного 0.78×
+const customScale = (() => {
+  const s = parseFloat(URL_PARAMS.get("scale") || "");
+  return Number.isFinite(s) ? Math.min(Math.max(s, 0.35), 1.0) : null;
+})();
+
+function effectiveScale() {
+  if (customScale !== null) return customScale;
+  if (qualityMode === "high") return 1.0;
+  if (qualityMode === "medium") return 0.72;
+  if (qualityMode === "low") return 0.50;
+  return AUTO_STEPS[autoStepIndex];
+}
+
+function effectiveBloomLevels() {
+  const s = effectiveScale();
+  if (s <= 0.52) return 3;
+  if (s <= 0.76) return 4;
+  return BLOOM_LEVELS;
+}
+
+function setQualityMode(mode) {
+  if (!QUALITY_MODES.includes(mode)) return;
+  qualityMode = mode;
+  if (mode === "auto") autoStepIndex = TV_URL_MODE ? 1 : 0;
+  try { localStorage.setItem("chromatica.quality", mode); } catch {}
+  resize();
+  screenUI?.setQualityMode?.(qualityMode, effectiveScale());
+}
+
+let wakeLock = null;
+async function syncWakeLock(active) {
+  if (!("wakeLock" in navigator)) return;
+  try {
+    if (active && !wakeLock && document.visibilityState === "visible") {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; });
+    } else if (!active && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && hudDisabled) syncWakeLock(true);
+});
+
 function resize() {
-  const dpr = window.devicePixelRatio || 1;
-  const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
-  const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
-  if (targets && canvas.width === width && canvas.height === height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const scale = effectiveScale();
+  const width = Math.max(1, Math.round(canvas.clientWidth * dpr * scale));
+  const height = Math.max(1, Math.round(canvas.clientHeight * dpr * scale));
+  const bloomCount = effectiveBloomLevels();
+  if (targets && canvas.width === width && canvas.height === height && targets.mips.length === bloomCount) return;
   canvas.width = width;
   canvas.height = height;
   if (targets) [...targets.scene, targets.particles, targets.present, ...targets.mips].forEach(destroyTarget);
   const mips = [];
-  for (let i = 1; i <= BLOOM_LEVELS; i++) {
+  for (let i = 1; i <= bloomCount; i++) {
     mips.push(createTarget(Math.max(1, width >> i), Math.max(1, height >> i)));
   }
   targets = {
@@ -424,6 +491,7 @@ function resize() {
     present: createTarget(width, height),
     mips,
   };
+  screenUI?.setQualityMode?.(qualityMode, scale);
 }
 
 function clearScene() {
@@ -595,6 +663,9 @@ function connect() {
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
     if (message.type === "hello") return screenUI.setHello(message);
+    if (message.type === "clients") return screenUI.setClients?.(message.count);
+    if (message.type === "scene_params_all") return applyAllRemoteParams(message.scenes);
+    if (message.type === "scene_params") return applyRemoteParams(message);
     if (message.type === "palette") setPalette(message.lut, message.colors);
     if (message.type === "palette_state") screenUI.setPaletteState(message);
     if (paletteUI.handle(message)) return;
@@ -656,13 +727,15 @@ screenUI = createScreenUI({
   onStepScene: (delta) => loadScene(scenes.index + delta),
   onToggleFullscreen: () => toggleFullscreen(),
   onResetParams: () => resetCurrentParams(),
+  onQualityMode: (mode) => setQualityMode(mode),
+  onToggleCleanMode: (enabled) => setCleanMode(enabled),
 });
 
 const scenes = { list: [], index: 0, current: null };
 
 function parseMeta(source) {
   const meta = { bloom: 0.8, threshold: 0.5, exposure: 1.0, particles: 65536, particle_size: 2.0, palette: "Радуга" };
-  const keys = "title|palette|bloom|threshold|exposure|particles|particle_size|exact";
+  const keys = "title|palette|bloom|threshold|exposure|particles|particle_size|exact|chromatic";
   for (const [, key, value] of source.matchAll(new RegExp(`^\\/\\/\\s*(${keys})\\s*:\\s*(.+)$`, "gm"))) {
     if (key === "title" || key === "palette") meta[key] = value.trim();
     else if (Number.isFinite(parseFloat(value))) meta[key] = parseFloat(value);
@@ -689,19 +762,77 @@ function parseParams(source) {
 
 const paramsKey = (scene) => `chromatica.params.${scene}`;
 
+const remoteParams = new Map();
+
 function loadParamState(scene) {
+  let local = { values: {}, auto: {} };
   try {
     const saved = JSON.parse(localStorage.getItem(paramsKey(scene)) || "{}");
-    return saved.values ? saved : { values: saved, auto: {} };  // старый формат: просто значения
-  } catch {
-    return { values: {}, auto: {} };
-  }
+    local = saved.values ? saved : { values: saved, auto: {} };  // старый формат: просто значения
+  } catch {}
+  const remote = remoteParams.get(scene);
+  if (!remote) return local;
+  return {
+    values: { ...local.values, ...(remote.values || {}) },
+    auto: { ...local.auto, ...(remote.auto || {}) },
+  };
 }
 
 function saveParamState(scene) {
   try {
     localStorage.setItem(paramsKey(scene.name), JSON.stringify({ values: scene.values, auto: scene.auto }));
   } catch {}
+}
+
+let paramSyncTimer = 0;
+function publishParamState(scene, immediate = false) {
+  const push = () => send({ type: "scene_params", scene: scene.name, values: scene.values, auto: scene.auto });
+  clearTimeout(paramSyncTimer);
+  if (immediate) push();
+  else paramSyncTimer = setTimeout(push, 40);
+}
+
+function applyAllRemoteParams(map) {
+  if (!map || typeof map !== "object") return;
+  for (const [name, entry] of Object.entries(map)) {
+    remoteParams.set(name, { values: entry?.values || {}, auto: entry?.auto || {} });
+  }
+  if (scenes.current && remoteParams.has(scenes.current.name)) {
+    applyRemoteParams({ scene: scenes.current.name, ...remoteParams.get(scenes.current.name) });
+  }
+}
+
+function applyRemoteParams(msg) {
+  const name = msg?.scene;
+  if (!name) return;
+  if (msg.reset) remoteParams.delete(name);
+  else remoteParams.set(name, { values: msg.values || {}, auto: msg.auto || {} });
+  const scene = scenes.current;
+  if (!scene || scene.name !== name) return;
+  for (const p of scene.params) {
+    if (msg.reset) {
+      scene.values[p.name] = p.value;
+      if (p.auto) scene.auto[p.name] = false;
+    } else {
+      if (msg.values && Number.isFinite(msg.values[p.name])) {
+        scene.values[p.name] = Math.min(Math.max(msg.values[p.name], p.min), p.max);
+      }
+      if (msg.auto && p.auto && typeof msg.auto[p.name] === "boolean") {
+        scene.auto[p.name] = msg.auto[p.name];
+      }
+    }
+  }
+  saveParamState(scene);
+  for (const row of ui.params.children) {
+    const pName = row.dataset.name;
+    const input = row.querySelector("input");
+    if (input && document.activeElement !== input && Number.isFinite(scene.values[pName])) {
+      input.value = scene.values[pName];
+      row.querySelector(".value").textContent = scene.values[pName].toFixed(2);
+      setRangeFill(input);
+    }
+  }
+  syncAutoControls();
 }
 
 function autoValue(param) {
@@ -804,6 +935,8 @@ function resetCurrentParams() {
     if (p.auto) scene.auto[p.name] = false;
   }
   saveParamState(scene);
+  remoteParams.delete(scene.name);
+  send({ type: "scene_params_reset", scene: scene.name });
   buildParamControls(scene);
 }
 
@@ -818,6 +951,7 @@ function buildParamControls(scene) {
     input.oninput = () => {
       scenes.current.values[p.name] = Number(input.value);
       saveParamState(scenes.current);
+      publishParamState(scenes.current);
       value.textContent = Number(input.value).toFixed(2);
       setRangeFill(input);
     };
@@ -839,6 +973,7 @@ function buildParamControls(scene) {
         current.auto[p.name] = !current.auto[p.name];
         if (!current.auto[p.name]) input.oninput();  // фиксируем последнее авто-значение как ручное
         saveParamState(current);
+        publishParamState(current, true);
         syncAutoControls();
       };
     } else {
@@ -955,13 +1090,46 @@ async function init() {
 let lastTime = performance.now();
 let musicTime = 0;
 let frames = 0, fpsTime = lastTime, fps = 0, autoSync = 0;
+let autoFpsLowSince = 0, autoFpsHighSince = 0, lastAutoScaleAt = 0;
+
+function tickAutoQuality(now) {
+  if (qualityMode !== "auto" || customScale !== null || fps <= 0) return;
+  if (now - lastAutoScaleAt < 2800) return;
+  if (fps < 26) {
+    if (!autoFpsLowSince) autoFpsLowSince = now;
+    autoFpsHighSince = 0;
+    if (now - autoFpsLowSince > 1800 && autoStepIndex < AUTO_STEPS.length - 1) {
+      autoStepIndex++;
+      lastAutoScaleAt = now;
+      autoFpsLowSince = 0;
+      resize();
+    }
+  } else if (fps > 54) {
+    if (!autoFpsHighSince) autoFpsHighSince = now;
+    autoFpsLowSince = 0;
+    if (now - autoFpsHighSince > 4000 && autoStepIndex > 0) {
+      autoStepIndex--;
+      lastAutoScaleAt = now;
+      autoFpsHighSince = 0;
+      resize();
+    }
+  } else {
+    autoFpsLowSince = 0;
+    autoFpsHighSince = 0;
+  }
+}
 
 function frame(now) {
   const elapsed = (now - lastTime) / 1000;
   const dt = Math.min(0.1, elapsed);  // для анимации: без скачков после паузы
   lastTime = now;
   frames++;
-  if (now - fpsTime > 500) { fps = frames * 1000 / (now - fpsTime); frames = 0; fpsTime = now; }
+  if (now - fpsTime > 500) {
+    fps = frames * 1000 / (now - fpsTime);
+    frames = 0;
+    fpsTime = now;
+    tickAutoQuality(now);
+  }
 
   resize();
   smoothAudio(dt);
@@ -1066,13 +1234,15 @@ function frame(now) {
     uResolution: [canvas.width, canvas.height],
     uBloomStrength: meta.bloom,
     uExposure: meta.exposure,
-    uKick: v.kick,
+    uKick: v.kick * (meta.chromatic ?? 1),
     uTime: now / 1000,
     uExact: scene?.values?.exact ?? meta.exact ?? 0,  // «Точные цвета»: параметр сцены `exact` или строка `// exact: 1`
   }, { uScene: current.texture, uBloom: targets.mips[0].texture });
   draw(null);
 
+  const scalePct = Math.round(effectiveScale() * 100);
   ui.stats.textContent = `${fps.toFixed(0)} fps · ${canvas.width}×${canvas.height}` +
+    (scalePct < 100 ? ` (${scalePct}%)` : "") +
     (audio.connected ? "" : " · нет связи") + (floatTargets ? "" : " · без HDR");
   screenUI.updateMeter(v, audio.connected);
   requestAnimationFrame(frame);
@@ -1080,10 +1250,28 @@ function frame(now) {
 
 // ---------- управление ----------
 
-let hudDisabled = false;  // H: док не появляется, кроме как с ошибкой
+let hudDisabled = TV_URL_MODE;  // H или ?tv=1: чистый экран без дока
 let idleTimer = 0;
 
+function setCleanMode(enabled) {
+  hudDisabled = !!enabled;
+  document.body.classList.toggle("tv-mode", hudDisabled);
+  if (hudDisabled) {
+    screenUI.closePanels();
+    ui.hud.classList.add("hidden");
+    document.body.classList.add("idle");
+  }
+  syncWakeLock(hudDisabled);
+  screenUI?.setCleanMode?.(hudDisabled);
+  if (!hudDisabled) showHud();
+}
+
 function showHud() {
+  if (hudDisabled && !screenUI.hasOpenPanel && ui.error.hidden) {
+    document.body.classList.add("idle");
+    ui.hud.classList.add("hidden");
+    return;
+  }
   document.body.classList.remove("idle");
   ui.hud.classList.toggle("hidden", hudDisabled && !screenUI.hasOpenPanel && ui.error.hidden);
   clearTimeout(idleTimer);
@@ -1102,31 +1290,43 @@ function toggleFullscreen() {
 window.addEventListener("mousemove", showHud);
 window.addEventListener("keydown", (event) => {
   if (event.target.closest?.("input, select, textarea")) return;  // стрелки двигают ползунок, а не сцену
-  // event.code — физическая клавиша, поэтому работает и на русской раскладке.
-  if (event.code === "ArrowRight") { loadScene(scenes.index + 1); return; }
-  if (event.code === "ArrowLeft") { loadScene(scenes.index - 1); return; }
+  // event.code — физическая клавиша + поддержка кнопок пульта Smart TV (D-Pad / Channel / Media).
+  if (event.code === "ArrowRight" || event.key === "ChannelUp" || event.key === "MediaTrackNext") {
+    loadScene(scenes.index + 1);
+    return;
+  }
+  if (event.code === "ArrowLeft" || event.key === "ChannelDown" || event.key === "MediaTrackPrevious") {
+    loadScene(scenes.index - 1);
+    return;
+  }
   if (event.code === "KeyF") toggleFullscreen();
   else if (event.code === "KeyH") {
-    hudDisabled = !hudDisabled;
-    if (hudDisabled) screenUI.closePanels();
-  } else if (event.code === "Escape") {
+    setCleanMode(!hudDisabled);
+    return;
+  } else if (event.code === "Escape" || event.key === "GoBack" || event.key === "BrowserBack") {
     screenUI.closePanels();
   } else if (event.code === "KeyS") {
-    hudDisabled = false;
+    setCleanMode(false);
     screenUI.openPanel("scenes");
   } else if (event.code === "KeyC") {
-    hudDisabled = false;
+    setCleanMode(false);
     screenUI.openPanel("palette");
   } else if (event.code === "KeyT") {
-    hudDisabled = false;
+    setCleanMode(false);
     screenUI.openPanel("tune");
   } else if (event.code === "KeyI") {
-    hudDisabled = false;
+    setCleanMode(false);
     screenUI.openPanel("images");
-  } else if (event.code === "Space") {
+  } else if (event.code === "KeyV") {
+    setCleanMode(false);
+    screenUI.openPanel("tv");
+  } else if (event.code === "Space" || (hudDisabled && event.code === "Enter")) {
     event.preventDefault();
     if (screenUI.hasOpenPanel) screenUI.closePanels();
-    else { hudDisabled = false; screenUI.openPanel("scenes"); }
+    else {
+      if (hudDisabled) ui.hud.classList.remove("hidden");
+      screenUI.openPanel("scenes");
+    }
   } else return;
   showHud();
 });
@@ -1134,7 +1334,8 @@ canvas.addEventListener("click", () => { if (screenUI.hasOpenPanel) screenUI.clo
 canvas.addEventListener("dblclick", toggleFullscreen);
 
 connect();
-showHud();
+setCleanMode(TV_URL_MODE);
+screenUI.setQualityMode?.(qualityMode, effectiveScale());
 resize();
 init().catch((error) => showError(String(error)));
 requestAnimationFrame(frame);
