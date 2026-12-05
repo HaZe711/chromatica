@@ -164,6 +164,18 @@ function sceneThumbSvg(name, rawColors) {
        <circle cx="104" cy="38" r="4" fill="#fff" opacity="0.9"/><circle cx="54" cy="60" r="3" fill="${c(3)}" opacity="0.85"/>`,
     );
   }
+  if (name === "orbit") {
+    return wrap(
+      `<radialGradient id="${uid}op" cx="35%" cy="35%"><stop offset="0%" stop-color="${c(2)}"/><stop offset="60%" stop-color="${c(0)}"/><stop offset="100%" stop-color="#05060c"/></radialGradient>
+       <linearGradient id="${uid}or" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${c(3)}" stop-opacity="0.2"/><stop offset="50%" stop-color="${c(2)}"/><stop offset="100%" stop-color="${c(4)}" stop-opacity="0.3"/></linearGradient>`,
+      `<ellipse cx="96" cy="52" rx="68" ry="16" fill="none" stroke="url(#${uid}or)" stroke-width="7" opacity="0.55" transform="rotate(-14 96 52)"/>
+       <circle cx="98" cy="46" r="24" fill="url(#${uid}op)" stroke="${c(3, 0.65)}" stroke-width="1.2"/>
+       <path d="M32 66 Q88 76 154 44" fill="none" stroke="url(#${uid}or)" stroke-width="5.5" stroke-linecap="round" opacity="0.9"/>
+       <polygon points="24,68 33,64 38,73 29,77" fill="#181c28" stroke="${c(2, 0.7)}" stroke-width="1"/>
+       <polygon points="48,30 55,27 58,34 50,36" fill="#181c28" stroke="${c(3, 0.6)}" stroke-width="0.9"/>
+       <polygon points="132,76 140,73 143,80 135,83" fill="#181c28" stroke="${c(4, 0.6)}" stroke-width="0.9"/>`,
+    );
+  }
   if (name === "image") {
     return wrap(
       `<linearGradient id="${uid}im" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c(0, 0.7)}"/><stop offset="55%" stop-color="${c(2, 0.65)}"/><stop offset="100%" stop-color="${c(4, 0.8)}"/></linearGradient>`,
