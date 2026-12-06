@@ -1,14 +1,16 @@
 <div align="center">
 
+<sub><b>English</b> · <a href="README.ru.md">Русский</a></sub>
+
 <img src="web/icon.png" width="96" alt="">
 
 # Chromatica
 
-**Визуализация музыки на WebGL2 в реальном времени**
+**Real-time music visualization in WebGL2**
 
-Слушает звук, который играет компьютер, понимает ритм, мелодию, гармонию и
-форму трека и превращает их в живую картинку: на мониторе, в браузере или на
-телевизоре.
+Listens to whatever your computer is playing, follows the rhythm, melody,
+harmony and structure of the track, and turns it into living visuals on your
+monitor, in a browser, or on a TV.
 
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)
 ![WebGL2](https://img.shields.io/badge/WebGL2-GLSL-990000?logo=webgl&logoColor=white)
@@ -16,59 +18,63 @@
 ![uv](https://img.shields.io/badge/uv-ready-DE5FE9?logo=uv&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-**[Возможности](#возможности)** ·
-**[Галерея](#галерея)** ·
-**[Быстрый старт](#быстрый-старт)** ·
-**[На телевизоре](#на-телевизоре)** ·
-**[Сцены](#сцены)** ·
-**[Палитра](#палитра)** ·
-**[Как это устроено](#как-это-устроено)** ·
-**[Разработка](#разработка)**
+**[Features](#features)** ·
+**[Gallery](#gallery)** ·
+**[Quick start](#quick-start)** ·
+**[On a TV](#on-a-tv)** ·
+**[Scenes](#scenes)** ·
+**[Palette](#palette)** ·
+**[How it works](#how-it-works)** ·
+**[Development](#development)**
 
-<img src="docs/screenshots/paint.jpg" alt="Сцена «Краски»: густая мокрая краска с рельефом и бликами">
+<img src="docs/screenshots/paint.jpg" alt="Paint scene: thick wet paint with relief and highlights">
 
 </div>
 
-## Возможности
+## Features
 
-- **Без настройки источника.** Захватывает системный звук через WASAPI loopback:
-  Spotify, YouTube, игра или плеер — всё, что слышно в колонках.
-- **Анализ музыки, а не только громкости.** Мел-спектр, удары бочки и онсеты,
-  высота мелодии (вокала), аккорды и мажорность, темп, доли и такты, смена
-  частей трека, нарастание и дроп.
-- **14 сцен на GLSL**: от классического спектра до трассировки чёрной дыры и
-  полёта вдоль колец газового гиганта. Ползунки параметров с режимом «авто»,
-  когда значение само следует за характером музыки.
-- **Палитры в OKLab**: 14 пресетов, ручная настройка, автовыбор под звучание
-  и плавная подстройка оттенков.
-- **ТВ и телефон.** Экран открывается в браузере телевизора по Wi-Fi, а
-  телефон становится пультом.
-- **Живые правки.** Сохранили `.glsl` — сцена обновилась за секунду, без
-  перезагрузки страницы.
+- **No audio routing.** Captures system sound via WASAPI loopback: Spotify,
+  YouTube, a game or a player — anything you hear in your speakers.
+- **Music analysis, not just loudness.** Mel spectrum, kicks and onsets,
+  melody (vocal) pitch, chords and major/minor mood, tempo, beats and bars,
+  section changes, build-ups and drops.
+- **14 GLSL scenes**, from a classic spectrum to a ray-traced black hole and a
+  flight along the rings of a gas giant. Parameter sliders with an "auto" mode
+  that lets a value follow the character of the music.
+- **OKLab palettes**: 14 presets, manual editing, automatic selection by sound
+  and gentle hue adaptation.
+- **TV and phone.** The visuals open in a TV browser over Wi-Fi, and your phone
+  becomes a remote.
+- **Live editing.** Save a `.glsl` file and the scene updates within a second,
+  without reloading the page.
 
-## Галерея
+> The interface is in Russian. Scene names below are given in English with the
+> on-screen Russian name alongside.
+
+## Gallery
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/nebula.jpg" alt=""><br><sub><b>Туманность</b>: кольцо спектра в вихре шлейфов</sub></td>
-    <td><img src="docs/screenshots/orbit.jpg" alt=""><br><sub><b>Орбита</b>: полёт вдоль колец газового гиганта</sub></td>
-    <td><img src="docs/screenshots/space.jpg" alt=""><br><sub><b>Космос</b>: чёрная дыра с трассировкой лучей</sub></td>
+    <td><img src="docs/screenshots/nebula.jpg" alt=""><br><sub><b>Nebula</b>: a spectrum ring in a vortex of trails</sub></td>
+    <td><img src="docs/screenshots/orbit.jpg" alt=""><br><sub><b>Orbit</b>: flying along the rings of a gas giant</sub></td>
+    <td><img src="docs/screenshots/space.jpg" alt=""><br><sub><b>Space</b>: a ray-traced black hole</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/glass.jpg" alt=""><br><sub><b>Витраж</b>: узор перетекает на смене части</sub></td>
-    <td><img src="docs/screenshots/landscape.jpg" alt=""><br><sub><b>Ландшафт</b>: полёт над спектром, синтвейв</sub></td>
-    <td><img src="docs/screenshots/aurora.jpg" alt=""><br><sub><b>Аврора</b>: северное сияние над лесным озером</sub></td>
+    <td><img src="docs/screenshots/glass.jpg" alt=""><br><sub><b>Stained glass</b>: the pattern flows on section changes</sub></td>
+    <td><img src="docs/screenshots/landscape.jpg" alt=""><br><sub><b>Landscape</b>: flying over the spectrum, synthwave</sub></td>
+    <td><img src="docs/screenshots/aurora.jpg" alt=""><br><sub><b>Aurora</b>: northern lights over a forest lake</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/ether.jpg" alt=""><br><sub><b>Эфир</b>: шёлковый мраморный дым</sub></td>
-    <td><img src="docs/screenshots/ripples.jpg" alt=""><br><sub><b>Рябь</b>: удары бросают камни в воду</sub></td>
-    <td><img src="docs/screenshots/harp.jpg" alt=""><br><sub><b>Арфа</b>: струны и комета голоса</sub></td>
+    <td><img src="docs/screenshots/ether.jpg" alt=""><br><sub><b>Ether</b>: silky marbled smoke</sub></td>
+    <td><img src="docs/screenshots/ripples.jpg" alt=""><br><sub><b>Ripples</b>: beats drop stones into water</sub></td>
+    <td><img src="docs/screenshots/harp.jpg" alt=""><br><sub><b>Harp</b>: strings and a comet of the voice</sub></td>
   </tr>
 </table>
 
-## Быстрый старт
+## Quick start
 
-Нужны Windows, [uv](https://docs.astral.sh/uv/) и современный браузер с WebGL2.
+You need Windows, [uv](https://docs.astral.sh/uv/) and a modern browser with
+WebGL2.
 
 ```powershell
 git clone https://github.com/HaZe711/chromatica.git
@@ -77,117 +83,121 @@ uv sync
 uv run chromatica
 ```
 
-Или просто двойной клик по **`start.bat`**: в браузере откроется экран
-визуализации `http://127.0.0.1:8762/`.
+Or just double-click **`start.bat`**: the visuals open in your browser at
+`http://127.0.0.1:8762/`.
 
-| Файл | Что делает |
+| File | What it does |
 | --- | --- |
-| `start.bat` | обычный запуск на этом компьютере |
-| `start-tv.bat` | запуск с доступом по Wi-Fi для телевизора и телефона |
-| `make-shortcuts.bat` | создаёт ярлыки «Chromatica» и «Chromatica TV» на рабочем столе |
+| `start.bat` | regular launch on this computer |
+| `start-tv.bat` | launch with Wi-Fi access for a TV and a phone |
+| `make-shortcuts.bat` | creates "Chromatica" and "Chromatica TV" desktop shortcuts |
 
-### На телевизоре
+### On a TV
 
-Запустите `start-tv.bat` (или `uv run chromatica --lan`). В окне появятся два
-адреса:
+Run `start-tv.bat` (or `uv run chromatica --lan`). The window prints two
+addresses:
 
-- **ТВ-экран**: `http://<адрес-компьютера>:8762/?tv=1` — откройте в браузере
-  телевизора;
-- **пульт**: `http://<адрес-компьютера>:8762/remote` — откройте на телефоне.
+- **TV screen**: `http://<computer-address>:8762/?tv=1` — open it in the TV
+  browser;
+- **remote**: `http://<computer-address>:8762/remote` — open it on your phone.
 
-При первом запуске Windows спросит разрешение в брандмауэре — разрешите для
-частной сети.
+On first launch Windows Firewall asks for permission — allow it for private
+networks.
 
-### Параметры запуска
+### Command-line options
 
-| Параметр | Что делает |
+| Option | What it does |
 | --- | --- |
-| `--lan` | доступ по локальной сети для ТВ и телефона |
-| `--port N` | порт веб-интерфейса (8762) |
-| `--fps N` | частота отправки кадров анализа (60) |
-| `--no-browser` | не открывать браузер при запуске |
-| `--demo` | встроенный синтетический трек вместо системного звука |
-| `--silent` | без захвата звука, для проверки интерфейса |
+| `--lan` | local network access for a TV and a phone |
+| `--port N` | web interface port (8762) |
+| `--fps N` | analysis frame rate sent to the browser (60) |
+| `--no-browser` | do not open the browser on launch |
+| `--demo` | built-in synthetic track instead of system sound |
+| `--silent` | no audio capture, for testing the interface |
 
-### Управление
+### Controls
 
-| Клавиша | Действие |
+| Key | Action |
 | --- | --- |
-| `←` `→` | переключить сцену |
-| `F` или двойной клик | полный экран |
-| `H` | спрятать подсказку |
+| `←` `→` | switch scene |
+| `F` or double-click | full screen |
+| `H` | hide the hint |
 
-Настройки сохраняются в `settings.json` рядом с программой.
+Settings are saved to `settings.json` next to the program.
 
-## Сцены
+## Scenes
 
-| Сцена | Что это |
+| Scene | What it is |
 | --- | --- |
-| Туманность | кольцо спектра, затягиваемое вихрем шлейфов |
-| Краски | густая мокрая краска с рельефом и бликами |
-| Рой | 65 тысяч частиц в вихревом поле, разлёт на бочку |
-| Ландшафт | полёт над спектром последних секунд, синтвейв |
-| Аврора | объёмное северное сияние над лесным озером, спокойная сцена |
-| Чернила | дымчатые вуали чернил от ударов, перо мелодии; есть «светлая вода» |
-| Эфир | шёлковый мраморный дым (суминагаси), в центре дышит контур спектра |
-| Витраж | калейдоскоп из стёкол во весь экран; на смене части узор перетекает |
-| Арфа | светящиеся струны колеблются под музыку, по ним летит комета голоса |
-| Рябь | вид сверху на воду: удары бросают камни, круги и блики |
-| Космос | чёрная дыра с трассировкой лучей: диск из истории спектра, туманность, джеты на дроп |
-| Орбита | полёт вдоль колец газового гиганта сквозь поле астероидов |
-| Изображение | ваша картинка как живой постер: акцентные цвета вспыхивают на ударах, волны по контурам |
-| Спектр | столбики спектра с падающими пиками, глянцевым отражением и режимом «от центра» |
+| Nebula (Туманность) | a spectrum ring pulled into a vortex of trails |
+| Paint (Краски) | thick wet paint with relief and highlights |
+| Swarm (Рой) | 65 thousand particles in a vortex field, bursting on kicks |
+| Landscape (Ландшафт) | flying over the spectrum of the last few seconds, synthwave |
+| Aurora (Аврора) | volumetric northern lights over a forest lake, a calm scene |
+| Ink (Чернила) | smoky ink veils from beats and a melody quill; has a "light water" mode |
+| Ether (Эфир) | silky marbled smoke (suminagashi) around a breathing spectrum outline |
+| Stained glass (Витраж) | a full-screen glass kaleidoscope; the pattern flows on section changes |
+| Harp (Арфа) | glowing strings vibrate with the music while a comet of the voice flies along them |
+| Ripples (Рябь) | water seen from above: beats drop stones, rings and glints |
+| Space (Космос) | a ray-traced black hole: a disk made of spectrum history, a nebula, jets on drops |
+| Orbit (Орбита) | flying along the rings of a gas giant through an asteroid field |
+| Image (Изображение) | your picture as a living poster: accent colors flash on beats, waves along contours |
+| Spectrum (Спектр) | spectrum bars with falling peaks, a glossy reflection and a center mode |
 
-Сцена — это один файл `web/scenes/<имя>.glsl` с функцией
-`vec3 render(vec2 uv)`. Новый файл появляется в списке сам. Всё, что доступно
-в шейдере (звук, мелодия, гармония, такт, удары, палитра, частицы), описано в
-**[docs/writing-scenes.md](docs/writing-scenes.md)**. Про свои изображения и
-палитры — в [docs/visual-scenes.md](docs/visual-scenes.md).
+A scene is a single file `web/scenes/<name>.glsl` with a
+`vec3 render(vec2 uv)` function. A new file shows up in the list on its own.
+Everything available to a shader (sound, melody, harmony, beat, hits, palette,
+particles) is described in **[docs/writing-scenes.md](docs/writing-scenes.md)**;
+custom images and palettes are covered in
+[docs/visual-scenes.md](docs/visual-scenes.md). Both guides are in Russian for
+now.
 
-## Палитра
+## Palette
 
-Палитра — 6 опорных цветов по кругу; между ними строится плавный градиент в
-перцептивном пространстве OKLab.
+A palette is 6 key colors around a circle, joined by a smooth gradient in the
+perceptual OKLab color space.
 
-- **Как у сцены** (по умолчанию): у каждой сцены своя родная палитра.
-- **Пресеты**: Радуга, Неон, Закат, Океан, Лава, Краски, Аврора, Синтвейв,
-  Янтарь, Перламутр, Патина, Полночь, Медь и чернила, Гранат.
-- **Ручная настройка**: любой из 6 цветов меняется прямо на экране; палитру
-  можно сохранить как свой пресет (★) или вернуть к исходному.
-- **Автовыбор**: выбирает ближайший пресет по четырём измерениям музыки
-  (энергия, панч, плотность, яркость тембра). Кнопка «Подходит к этой музыке»
-  запоминает характер последних ~15 секунд как пример для текущей палитры.
-- **Подстройка**: плавно сдвигает оттенки и насыщенность под текущее звучание.
+- **Scene default**: each scene has its own native palette.
+- **Presets**: 14 built-in palettes, from Rainbow and Neon to Synthwave, Amber
+  and Copper & Ink.
+- **Manual editing**: change any of the 6 colors on screen, save the result as
+  your own preset (★) or reset it.
+- **Auto selection**: picks the closest preset along four dimensions of the
+  music (energy, punch, density, timbre brightness). The "Fits this music"
+  button remembers the character of the last ~15 seconds as an example for the
+  current palette.
+- **Adaptation**: gently shifts hue and saturation to match the current sound.
 
-## Как это устроено
+## How it works
 
 ```
-LoopbackSource ─▶ Engine ─▶ Analyzer ─▶ Features ─▶ FrameLoop ─▶ WebSocket ─▶ WebGL2 (браузер)
-  (WASAPI)        (хопы)   (мел, онсеты,             (60 fps +
-                            мелодия, часы)            палитра)
+LoopbackSource ─▶ Engine ─▶ Analyzer ─▶ Features ─▶ FrameLoop ─▶ WebSocket ─▶ WebGL2 (browser)
+  (WASAPI)        (hops)   (mel, onsets,             (60 fps +
+                            melody, clock)            palette)
 ```
 
-| Модуль | Назначение |
+| Module | Purpose |
 | --- | --- |
-| `chromatica/analysis/features.py` | мел-спектр (64 полосы), бас / середина / верха, автоусиление, онсеты и бочка, характер музыки |
-| `chromatica/analysis/pitch.py` | высота основной мелодии (вокала) по сумме гармоник |
-| `chromatica/analysis/dynamics.py`, `harmony.py`, `events.py` | нарастание и дроп, аккорды и тональность, поток событий |
-| `chromatica/analysis/clock.py`, `parts.py` | музыкальные часы: темп, доли, такты и границы частей трека |
-| `chromatica/palette.py` | пресеты, OKLab-градиент, автовыбор, адаптация |
-| `chromatica/images.py` | коллекция изображений для сцены «Изображение» |
-| `chromatica/server.py` | HTTP/WebSocket-сервер, рассылка кадров, автосмена сцен |
-| `web/` | фронтенд без сборки: `visual.js` — движок WebGL2, `scenes/` — сцены, `remote.html` — пульт |
+| `chromatica/analysis/features.py` | mel spectrum (64 bands), bass / mid / high, auto gain, onsets and kicks, music character |
+| `chromatica/analysis/pitch.py` | main melody (vocal) pitch from harmonic summation |
+| `chromatica/analysis/dynamics.py`, `harmony.py`, `events.py` | build-ups and drops, chords and key, event stream |
+| `chromatica/analysis/clock.py`, `parts.py` | music clock: tempo, beats, bars and section boundaries |
+| `chromatica/palette.py` | presets, OKLab gradient, auto selection, adaptation |
+| `chromatica/images.py` | image collection for the Image scene |
+| `chromatica/server.py` | HTTP/WebSocket server, frame broadcast, automatic scene changes |
+| `web/` | build-free frontend: `visual.js` is the WebGL2 engine, `scenes/` the scenes, `remote.html` the remote |
 
-## Разработка
+## Development
 
 ```powershell
-uv run pytest                # тесты анализа и сервера
-node tools/check_scenes.mjs  # рендер всех сцен в Edge/Chrome и скриншоты
+uv run pytest                # analysis and server tests
+node tools/check_scenes.mjs  # renders every scene in Edge/Chrome and saves screenshots
 ```
 
-Скриншоты в этом README сняты тем же `check_scenes.mjs` на синтетическом звуке.
+The screenshots in this README were taken by the same `check_scenes.mjs` on
+synthetic audio.
 
-## Лицензия
+## License
 
-[MIT](LICENSE) — можно свободно использовать, менять и распространять с
-сохранением уведомления об авторстве.
+[MIT](LICENSE) — free to use, modify and distribute, keeping the copyright
+notice.
