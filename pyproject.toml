@@ -3,6 +3,7 @@ name = "chromatica"
 version = "0.1.0"
 description = "Визуализация музыки на WebGL2 в реальном времени"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",

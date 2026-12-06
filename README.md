@@ -14,8 +14,18 @@
 ![WebGL2](https://img.shields.io/badge/WebGL2-GLSL-990000?logo=webgl&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-WASAPI-0078D4?logo=windows&logoColor=white)
 ![uv](https://img.shields.io/badge/uv-ready-DE5FE9?logo=uv&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-<img src="docs/screenshots/space.jpg" alt="Сцена «Космос»: чёрная дыра с диском из истории спектра">
+**[Возможности](#возможности)** ·
+**[Галерея](#галерея)** ·
+**[Быстрый старт](#быстрый-старт)** ·
+**[На телевизоре](#на-телевизоре)** ·
+**[Сцены](#сцены)** ·
+**[Палитра](#палитра)** ·
+**[Как это устроено](#как-это-устроено)** ·
+**[Разработка](#разработка)**
+
+<img src="docs/screenshots/paint.jpg" alt="Сцена «Краски»: густая мокрая краска с рельефом и бликами">
 
 </div>
 
@@ -42,7 +52,7 @@
   <tr>
     <td><img src="docs/screenshots/nebula.jpg" alt=""><br><sub><b>Туманность</b>: кольцо спектра в вихре шлейфов</sub></td>
     <td><img src="docs/screenshots/orbit.jpg" alt=""><br><sub><b>Орбита</b>: полёт вдоль колец газового гиганта</sub></td>
-    <td><img src="docs/screenshots/paint.jpg" alt=""><br><sub><b>Краски</b>: густая мокрая краска с рельефом</sub></td>
+    <td><img src="docs/screenshots/space.jpg" alt=""><br><sub><b>Космос</b>: чёрная дыра с трассировкой лучей</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/glass.jpg" alt=""><br><sub><b>Витраж</b>: узор перетекает на смене части</sub></td>
@@ -176,3 +186,8 @@ node tools/check_scenes.mjs  # рендер всех сцен в Edge/Chrome и 
 ```
 
 Скриншоты в этом README сняты тем же `check_scenes.mjs` на синтетическом звуке.
+
+## Лицензия
+
+[MIT](LICENSE) — можно свободно использовать, менять и распространять с
+сохранением уведомления об авторстве.
