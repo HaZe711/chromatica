@@ -27,7 +27,7 @@
 **[Как это устроено](#как-это-устроено)** ·
 **[Разработка](#разработка)**
 
-<img src="docs/screenshots/paint.jpg" alt="Сцена «Краски»: густая мокрая краска с рельефом и бликами">
+<img src="docs/screenshots/nebula.jpg" alt="Сцена «Туманность»: кольцо спектра в вихре шлейфов">
 
 </div>
 
@@ -52,7 +52,7 @@
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/nebula.jpg" alt=""><br><sub><b>Туманность</b>: кольцо спектра в вихре шлейфов</sub></td>
+    <td><img src="docs/screenshots/paint.jpg" alt=""><br><sub><b>Краски</b>: густая мокрая краска с рельефом</sub></td>
     <td><img src="docs/screenshots/orbit.jpg" alt=""><br><sub><b>Орбита</b>: полёт вдоль колец газового гиганта</sub></td>
     <td><img src="docs/screenshots/space.jpg" alt=""><br><sub><b>Космос</b>: чёрная дыра с трассировкой лучей</sub></td>
   </tr>

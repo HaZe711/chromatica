@@ -27,7 +27,7 @@ monitor, in a browser, or on a TV.
 **[How it works](#how-it-works)** ·
 **[Development](#development)**
 
-<img src="docs/screenshots/paint.jpg" alt="Paint scene: thick wet paint with relief and highlights">
+<img src="docs/screenshots/nebula.jpg" alt="Nebula scene: a spectrum ring in a vortex of trails">
 
 </div>
 
@@ -55,7 +55,7 @@ monitor, in a browser, or on a TV.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/nebula.jpg" alt=""><br><sub><b>Nebula</b>: a spectrum ring in a vortex of trails</sub></td>
+    <td><img src="docs/screenshots/paint.jpg" alt=""><br><sub><b>Paint</b>: thick wet paint with relief</sub></td>
     <td><img src="docs/screenshots/orbit.jpg" alt=""><br><sub><b>Orbit</b>: flying along the rings of a gas giant</sub></td>
     <td><img src="docs/screenshots/space.jpg" alt=""><br><sub><b>Space</b>: a ray-traced black hole</sub></td>
   </tr>
