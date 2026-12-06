@@ -48,8 +48,13 @@ monitor, in a browser, or on a TV.
 - **Live editing.** Save a `.glsl` file and the scene updates within a second,
   without reloading the page.
 
-> The interface is in Russian. Scene names below are given in English with the
-> on-screen Russian name alongside.
+> [!NOTE]
+> **Project status.** Chromatica is an early personal project.
+>
+> - Tested on Windows only. Audio capture relies on WASAPI, so other systems are not supported yet.
+> - TV mode has not been tested on real TVs yet.
+> - The Orbit scene still needs optimization and may run slowly on weaker GPUs.
+> - The interface is in Russian. Scene names below are given in English with the on-screen Russian name alongside.
 
 ## Gallery
 
@@ -104,6 +109,8 @@ addresses:
 On first launch Windows Firewall asks for permission — allow it for private
 networks.
 
+TV mode has not been tested on real TVs yet; reports are welcome.
+
 ### Command-line options
 
 | Option | What it does |
@@ -140,7 +147,7 @@ Settings are saved to `settings.json` next to the program.
 | Harp (Арфа) | glowing strings vibrate with the music while a comet of the voice flies along them |
 | Ripples (Рябь) | water seen from above: beats drop stones, rings and glints |
 | Space (Космос) | a ray-traced black hole: a disk made of spectrum history, a nebula, jets on drops |
-| Orbit (Орбита) | flying along the rings of a gas giant through an asteroid field |
+| Orbit (Орбита) | flying along the rings of a gas giant through an asteroid field; heavy, still being optimized |
 | Image (Изображение) | your picture as a living poster: accent colors flash on beats, waves along contours |
 | Spectrum (Спектр) | spectrum bars with falling peaks, a glossy reflection and a center mode |
 
