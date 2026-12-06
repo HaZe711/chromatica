@@ -1,3 +1,4 @@
+# Python
 __pycache__/
 *.pyc
 .venv/
@@ -5,6 +6,29 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+
+# Local data (personal settings, analysis cache, user images)
 settings.json
 cache/
 images/
+
+# Personal media
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.m4a
+
+# Secrets and logs
+.env
+*.log
+
+# Editors / tools
+.vscode/
+.idea/
+.claude/settings.local.json
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
