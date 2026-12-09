@@ -19,7 +19,7 @@ from aiohttp import WSMsgType, web
 from chromatica.analysis.features import Features
 from chromatica.engine import Engine
 from chromatica.images import add_image_routes
-from chromatica.palette import DEFAULT_PRESET, Palette, PaletteManager
+from chromatica.palette import DEFAULT_PRESET, Palette, PaletteManager, parse_adapt
 from chromatica.settings import Settings
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -182,7 +182,9 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
     Название берётся из `// title: ...`, родная палитра — из `// palette: ...`,
     необязательный список подходящих палитр — из `// palettes: ...`, палитры,
     которые есть только у этой сцены, — из строк
-    `// scene-palette: Имя = #rrggbb, #rrggbb, #rrggbb, #rrggbb, #rrggbb, #rrggbb`.
+    `// scene-palette: Имя = #rrggbb, #rrggbb, #rrggbb, #rrggbb, #rrggbb, #rrggbb`,
+    сила подстройки палитры под музыку — из `// adapt: 0.6` или
+    `// adapt: light=1, warmth=0, saturation=0.7`.
     """
     result = []
     for path in sorted(scenes_dir.glob("*.glsl")):
@@ -204,6 +206,9 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
         own = parse_scene_palettes(source)
         if own:
             entry["own_palettes"] = own
+        adapt_line = re.search(r"^//\s*adapt\s*:\s*(.+)$", source, re.MULTILINE)
+        if adapt_line:
+            entry["adapt"] = parse_adapt(adapt_line.group(1))
         if params:
             entry["params"] = params
         result.append(entry)
@@ -433,9 +438,10 @@ def create_app(services: Services) -> web.Application:
                 scene=scene_name,
                 defaults=info.get("palettes", []),
                 own=info.get("own_palettes", {}),
+                adapt_weights=info.get("adapt", {}),
             )
         elif fallback_palette:
-            palettes.set_scene_palette(fallback_palette, scene=scene_name, defaults=[], own={})
+            palettes.set_scene_palette(fallback_palette, scene=scene_name, defaults=[], own={}, adapt_weights={})
 
     def handle_palette(kind: str, command: dict) -> None:
         if kind == "palette_select":

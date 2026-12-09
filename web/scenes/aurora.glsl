@@ -1,6 +1,7 @@
 // title: Аврора
 // palette: Аврора
 // palettes: Аврора, Океан, Полночь, Патина, Перламутр, Неон, Синтвейв
+// adapt: warmth=0, light=0.7
 // bloom: 0.7
 // threshold: 0.4
 // exposure: 1.0

@@ -1,6 +1,7 @@
 import numpy as np
 
 from chromatica.analysis.features import Features
+from chromatica.analysis.dynamics import Dynamics
 from chromatica.analysis.harmony import Harmony
 from chromatica.palette import (
     DEFAULT_PRESET,
@@ -11,6 +12,7 @@ from chromatica.palette import (
     Palette,
     PaletteManager,
     adapt,
+    parse_adapt,
     from_oklab,
     to_oklab,
 )
@@ -59,10 +61,40 @@ def lightness(colors) -> float:
 
 def test_adapt_major_is_lighter_and_warmer_than_minor():
     colors = np.asarray(PRESETS["Радуга"], np.float32)
-    major = adapt(colors, mood(harmony=Harmony(mood=1.0), energy=0.5, brightness=0.5))
-    minor = adapt(colors, mood(harmony=Harmony(mood=0.0), energy=0.5, brightness=0.5))
+    major = adapt(colors, mood(harmony=Harmony(mood=1.0, key_confidence=1.0), energy=0.5, brightness=0.5))
+    minor = adapt(colors, mood(harmony=Harmony(mood=0.0, key_confidence=1.0), energy=0.5, brightness=0.5))
     assert warm_minus_cool(major) > warm_minus_cool(minor) + 0.1
     assert lightness(major) > lightness(minor) + 0.05
+
+
+def test_adapt_ignores_mode_when_key_is_unsure():
+    colors = np.asarray(PRESETS["Радуга"], np.float32)
+    unsure_major = adapt(colors, mood(harmony=Harmony(mood=1.0, key_confidence=0.0), energy=0.5, brightness=0.5))
+    neutral = adapt(colors, mood(energy=0.5, brightness=0.5))
+    assert np.allclose(unsure_major, neutral, atol=1e-4)
+
+
+def test_adapt_breakdown_desaturates():
+    colors = np.asarray(PRESETS["Неон"], np.float32)
+    chroma = lambda c: np.hypot(to_oklab(c)[:, 1], to_oklab(c)[:, 2]).mean()
+    calm = adapt(colors, mood(energy=0.5, dynamics=Dynamics(breakdown=1.0)))
+    usual = adapt(colors, mood(energy=0.5))
+    assert chroma(calm) < chroma(usual) * 0.75
+
+
+def test_adapt_weights_per_axis():
+    colors = np.asarray(PRESETS["Аврора"], np.float32)
+    major = mood(harmony=Harmony(mood=1.0, key_confidence=1.0), energy=0.9, brightness=0.5)
+    off = adapt(colors, major, {"light": 0.0, "warmth": 0.0, "saturation": 0.0})
+    assert np.allclose(off, colors, atol=2e-3)
+    no_warmth = adapt(colors, major, {"warmth": 0.0})
+    assert warm_minus_cool(no_warmth) < warm_minus_cool(adapt(colors, major)) - 0.05
+
+
+def test_parse_adapt():
+    assert parse_adapt("0.6") == {"light": 0.6, "warmth": 0.6, "saturation": 0.6}
+    assert parse_adapt("warmth=0, saturation=0.7, мусор=5") == {"light": 1.0, "warmth": 0.0, "saturation": 0.7}
+    assert parse_adapt("2") == {"light": 1.0, "warmth": 1.0, "saturation": 1.0}
 
 
 def test_adapt_bright_timbre_is_lighter_not_colder():
@@ -83,12 +115,12 @@ def test_adapt_neutral_mood_keeps_hue():
 def test_adapt_energy_controls_saturation():
     colors = np.asarray(PRESETS["Неон"], np.float32)
     chroma = lambda c: np.hypot(to_oklab(c)[:, 1], to_oklab(c)[:, 2]).mean()
-    assert chroma(adapt(colors, mood(energy=1.0, brightness=0.5))) > chroma(adapt(colors, mood(energy=0.0, brightness=0.5))) * 1.5
+    assert chroma(adapt(colors, mood(energy=1.0, brightness=0.5))) > chroma(adapt(colors, mood(energy=0.0, brightness=0.5))) * 1.3
 
 
 def test_scene_mode_follows_scene_palette():
-    manager = PaletteManager()
-    assert manager.mode == SCENE
+    manager = PaletteManager({"adaptive": False})  # точные цвета, без подстройки
+    assert manager.mode == SCENE and PaletteManager().adaptive  # по умолчанию подстройка включена
     manager.set_scene_palette("Краски")
     assert np.allclose(settle(manager).colors, PRESETS["Краски"], atol=2e-3)
     manager.set_scene_palette("нет такой")
@@ -141,7 +173,7 @@ def test_settings_round_trip_and_bad_data():
 
 
 def test_transition_is_gradual():
-    manager = PaletteManager()
+    manager = PaletteManager({"adaptive": False})  # точные цвета, без подстройки
     manager.select("Радуга")
     settle(manager)
     manager.select("Океан")

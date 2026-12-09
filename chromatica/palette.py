@@ -111,36 +111,70 @@ class Palette:
 WARM_HUE = np.deg2rad(50.0)  # «тёплое» направление в OKLab (янтарь)
 
 
-def adapt(colors: np.ndarray, f: Features) -> np.ndarray:
+ADAPT_AXES = ("light", "warmth", "saturation")
+FULL_ADAPT = {axis: 1.0 for axis in ADAPT_AXES}
+
+
+def adapt(colors: np.ndarray, f: Features, weights: dict | None = None) -> np.ndarray:
     """Подстраивает палитру под настроение музыки (обоснование — docs/research).
 
     Цвет связан с музыкой через эмоцию, у которой две оси:
-    - валентность (мажор ↔ минор): мажор светлее, теплее и чуть насыщеннее,
-      минор темнее и холоднее;
-    - возбуждение (энергия): насыщеннее, когда музыка энергичнее.
+    - валентность (мажор ↔ минор) — светлота и теплота: мажор светлее и теплее,
+      минор темнее и холоднее; чем меньше анализ уверен в тональности, тем слабее;
+    - возбуждение (энергия) — насыщенность.
     Оси складываются: быстрый минор — тёмный и насыщенный (драма, мощь), а не
     «грустный»; медленный минор — тёмный, холодный и приглушённый.
     Тембр — как высота: звонкий светлее и чуть теплее, гулкий бас темнее.
+    В брейкдауне палитра приглушается — выдох. Быстрая драматургия (вспышка на
+    дропе) — дело шейдеров: палитра меняется плавно, за секунды.
+
+    weights — сила каждой оси для сцены 0..1 (`// adapt:` в файле сцены):
+    light — светлота, warmth — теплота, saturation — насыщенность.
     """
+    w = {**FULL_ADAPT, **(weights or {})}
     lab = to_oklab(colors)
     lightness, a, b = lab[:, 0], lab[:, 1], lab[:, 2]
 
-    valence = float(np.clip(f.harmony.mood, 0.0, 1.0)) - 0.5  # -0.5 минор … 0.5 мажор
+    sure = float(np.clip(f.harmony.key_confidence / 0.4, 0.0, 1.0))
+    valence = (float(np.clip(f.harmony.mood, 0.0, 1.0)) - 0.5) * sure  # -0.5 минор … 0.5 мажор
     timbre = float(np.clip(f.brightness, 0.0, 1.0)) - 0.5  # -0.5 гулко … 0.5 звонко
+    breakdown = float(np.clip(f.dynamics.breakdown, 0.0, 1.0))
 
-    # Насыщенность и светлота — главные рычаги (Valdez & Mehrabian).
-    saturation = (0.6 + 0.6 * f.energy) * (1.0 + 0.3 * valence)
-    a, b = a * saturation, b * saturation
-    lightness = lightness * (0.92 + 0.12 * f.energy) * (1.0 + 0.2 * valence + 0.12 * timbre)
+    # Насыщенность — возбуждение, светлота — приятность (Valdez & Mehrabian).
+    saturation = (0.75 + 0.5 * f.energy) * (1.0 + 0.3 * valence) * (1.0 - 0.35 * breakdown)
+    light = 1.0 + 0.2 * valence + 0.12 * timbre
+    a = a * (1.0 + (saturation - 1.0) * w["saturation"])
+    b = b * (1.0 + (saturation - 1.0) * w["saturation"])
+    lightness = lightness * (1.0 + (light - 1.0) * w["light"])
 
     # Теплота — сдвигом цветовой температуры, как баланс белого: вся палитра
     # уходит к янтарю или к синеве. Поворот оттенка по кругу вёл синий через
     # лиловый, а жёлтый — через болотно-зелёный.
-    warmth = 0.8 * valence + 0.3 * timbre  # > 0: теплее
+    warmth = (0.8 * valence + 0.3 * timbre) * w["warmth"]  # > 0: теплее
     a = a + warmth * 0.025
     b = b + warmth * 0.07
     adapted = np.stack([lightness, a, b], axis=1)
     return from_oklab(adapted).astype(np.float32)
+
+
+def parse_adapt(text: str) -> dict[str, float]:
+    """`// adapt: 0.6` — все оси; `// adapt: light=1, warmth=0, saturation=0.7` — по осям."""
+    text = text.strip()
+    try:
+        value = float(text)
+        return {axis: float(np.clip(value, 0.0, 1.0)) for axis in ADAPT_AXES}
+    except ValueError:
+        pass
+    result = dict(FULL_ADAPT)
+    for part in text.split(","):
+        key, _, value = part.partition("=")
+        key = key.strip()
+        if key in result:
+            try:
+                result[key] = float(np.clip(float(value), 0.0, 1.0))
+            except ValueError:
+                pass
+    return result
 
 
 # ---------- автовыбор палитры ----------
@@ -303,6 +337,7 @@ class PaletteManager:
         # приходят при её открытии) и свои палитры пользователя «для этой сцены».
         self.scene_name = ""
         self.scene_own: dict[str, list] = {}
+        self.scene_adapt: dict[str, float] = dict(FULL_ADAPT)  # сила подстройки для открытой сцены
         self.scene_presets: dict[str, dict[str, list]] = {
             sname: {n: c for n, c in _dict(presets).items() if isinstance(n, str) and _valid(c)}
             for sname, presets in _dict(saved.get("scene_presets")).items() if isinstance(sname, str)
@@ -321,7 +356,7 @@ class PaletteManager:
         colors = saved.get("colors")
         self.colors = np.asarray(colors if _valid(colors) else self._preset_colors(self.preset), np.float32)
         self.modified = bool(saved.get("modified", False))
-        self.adaptive = bool(saved.get("adaptive", False))
+        self.adaptive = bool(saved.get("adaptive", True))
         self.scene_name = ""
         self.scene_palette = DEFAULT_PRESET
         self.scene_defaults: list[str] = []
@@ -384,7 +419,7 @@ class PaletteManager:
         with self._lock:
             target = self.base_colors()
             if self.adaptive:
-                target = adapt(target, f)
+                target = adapt(target, f, self.scene_adapt)
             target_lab = to_oklab(target)
         if switched:
             self._changed(persist=False)
@@ -594,7 +629,8 @@ class PaletteManager:
         self._changed()
 
     def set_scene_palette(
-        self, name: str, scene: str = "", defaults: list[str] | None = None, own: dict | None = None
+        self, name: str, scene: str = "", defaults: list[str] | None = None, own: dict | None = None,
+        adapt_weights: dict | None = None,
     ) -> None:
         """Открыта сцена: её родная палитра, подходящие общие и свои палитры из файла.
         При смене сцены запоминает выбор прошлой и возвращает выбор новой."""
@@ -608,6 +644,8 @@ class PaletteManager:
                 self.scene_name = scene
             if own is not None or switching:
                 self.scene_own = clean_own if own is not None else {}
+            if adapt_weights is not None or switching:
+                self.scene_adapt = {**FULL_ADAPT, **(adapt_weights or {})}
             name = name if self._exists(name) else DEFAULT_PRESET
             clean_defaults = [n for n in (defaults or []) if self._exists(n)]
             changed = (

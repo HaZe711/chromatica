@@ -1,5 +1,6 @@
 // title: Краски
 // palette: Краски
+// adapt: 0.6
 // bloom: 0.2
 // threshold: 0.85
 // exposure: 1.0

@@ -1,5 +1,6 @@
 // title: Изображение
 // palette: Перламутр
+// adapt: 0
 // bloom: 0.35
 // threshold: 0.92
 // exposure: 1.0
