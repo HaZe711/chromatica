@@ -162,11 +162,27 @@ def load_scene_params(raw: object) -> dict[str, dict]:
     return result
 
 
+SCENE_PALETTE_RE = re.compile(r"^//\s*scene-palette\s*:\s*(.+?)\s*=\s*(.+)$", re.MULTILINE)
+HEX_RE = re.compile(r"#([0-9a-fA-F]{6})\b")
+
+
+def parse_scene_palettes(source: str) -> dict[str, list[list[float]]]:
+    """Палитры сцены: `// scene-palette: Имя = #rrggbb × 6`. Строки с другим числом цветов пропускаются."""
+    result = {}
+    for match in SCENE_PALETTE_RE.finditer(source):
+        colors = [[int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)] for h in HEX_RE.findall(match.group(2))]
+        if len(colors) == 6:
+            result[match.group(1).strip()[:40]] = [[round(c, 4) for c in rgb] for rgb in colors]
+    return result
+
+
 def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
     """Шейдерные сцены: каждый .glsl в web/scenes.
 
     Название берётся из `// title: ...`, родная палитра — из `// palette: ...`,
-    необязательный список подходящих палитр — из `// palettes: ...`.
+    необязательный список подходящих палитр — из `// palettes: ...`, палитры,
+    которые есть только у этой сцены, — из строк
+    `// scene-palette: Имя = #rrggbb, #rrggbb, #rrggbb, #rrggbb, #rrggbb, #rrggbb`.
     """
     result = []
     for path in sorted(scenes_dir.glob("*.glsl")):
@@ -185,6 +201,9 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
         }
         if palettes_line:
             entry["palettes"] = [p.strip() for p in palettes_line.group(1).split(",") if p.strip()]
+        own = parse_scene_palettes(source)
+        if own:
+            entry["own_palettes"] = own
         if params:
             entry["params"] = params
         result.append(entry)
@@ -413,9 +432,10 @@ def create_app(services: Services) -> web.Application:
                 fallback_palette or info["palette"],
                 scene=scene_name,
                 defaults=info.get("palettes", []),
+                own=info.get("own_palettes", {}),
             )
         elif fallback_palette:
-            palettes.set_scene_palette(fallback_palette, scene=scene_name, defaults=[])
+            palettes.set_scene_palette(fallback_palette, scene=scene_name, defaults=[], own={})
 
     def handle_palette(kind: str, command: dict) -> None:
         if kind == "palette_select":
@@ -424,8 +444,8 @@ def create_app(services: Services) -> web.Application:
             palettes.set_color(int(command["index"]), [float(c) for c in command["color"]])
         elif kind == "palette_save":
             colors = [[float(v) for v in c] for c in command["colors"]] if "colors" in command else None
-            if not palettes.save(str(command["name"]), colors=colors):
-                hub.send({"type": "palette_error", "message": "Такое имя занято встроенным пресетом или пустое"})
+            if not palettes.save(str(command["name"]), colors=colors, scene_only=bool(command.get("scene_only"))):
+                hub.send({"type": "palette_error", "message": "Такое имя занято встроенной палитрой или палитрой сцены, или пустое"})
         elif kind == "palette_reset":
             palettes.reset()
         elif kind == "palette_delete":

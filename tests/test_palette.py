@@ -322,3 +322,65 @@ def test_per_scene_candidates_and_custom_palette_auto_inclusion():
     restored.reset_scene_candidates()
     assert restored.active_candidates() == ["Океан", "Полночь", "Аврора"]
     assert restored.state()["scene_custom_candidates"] is False
+
+
+OWN = {"Сияние": [[0.0, 0.1, 0.2], [0.0, 0.5, 0.4], [0.2, 0.9, 0.5], [0.6, 0.3, 0.9], [0.9, 0.2, 0.6], [0.1, 0.2, 0.3]]}
+
+
+def test_scene_own_palettes_live_only_in_their_scene():
+    manager = PaletteManager()
+    manager.set_scene_palette("Сияние", scene="aurora", defaults=["Океан"], own=OWN)
+    assert manager.scene_palette == "Сияние"
+    assert np.allclose(manager.base_colors(), OWN["Сияние"])
+    names = [p["name"] for p in manager.state()["presets"]]
+    assert names[0] == "Сияние" and manager.state()["presets"][0]["scope"] == "scene"
+    assert manager.active_candidates() == ["Сияние", "Океан"]
+    assert not manager.save("Сияние")  # имя занято палитрой сцены
+
+    manager.set_scene_palette("Океан", scene="ripples", defaults=[], own={})
+    assert "Сияние" not in [p["name"] for p in manager.state()["presets"]]
+    manager.select("Сияние")  # в чужой сцене её нет
+    assert manager.mode == SCENE
+
+
+def test_each_scene_remembers_its_choice():
+    manager = PaletteManager()
+    manager.set_scene_palette("Океан", scene="ripples")
+    manager.select("Лава")
+    manager.set_scene_palette("Медь и чернила", scene="ink")
+    assert manager.mode == SCENE  # новая сцена — своя родная палитра
+    manager.select("Неон")
+    manager.set_color(0, [1.0, 1.0, 1.0])
+
+    manager.set_scene_palette("Океан", scene="ripples")
+    assert manager.mode == "preset" and manager.preset == "Лава" and not manager.modified
+
+    restored = PaletteManager(manager.to_settings())
+    restored.set_scene_palette("Медь и чернила", scene="ink")
+    assert restored.preset == "Неон" and restored.modified and np.allclose(restored.colors[0], [1.0, 1.0, 1.0])
+
+
+def test_scene_only_custom_palette():
+    manager = PaletteManager()
+    manager.set_scene_palette("Медь и чернила", scene="ink")
+    manager.set_color(0, [0.9, 0.1, 0.1])
+    assert manager.save("Красные чернила", scene_only=True)
+    preset = next(p for p in manager.state()["presets"] if p["name"] == "Красные чернила")
+    assert preset["scope"] == "scene_user" and not preset["builtin"]
+    assert "Красные чернила" not in manager.user_presets
+
+    manager.set_scene_palette("Океан", scene="ripples")
+    assert "Красные чернила" not in [p["name"] for p in manager.state()["presets"]]
+
+    restored = PaletteManager(manager.to_settings())
+    restored.set_scene_palette("Медь и чернила", scene="ink")
+    assert restored.preset == "Красные чернила"
+    restored.delete("Красные чернила")
+    assert restored.scene_presets == {} and restored.mode == "preset" and restored.preset == DEFAULT_PRESET
+
+
+def test_bad_scene_settings_are_ignored():
+    manager = PaletteManager({"scene_presets": {"ink": {"x": "мусор"}, 5: {}}, "scene_choices": {"ink": "мусор"}})
+    assert manager.scene_presets == {}
+    manager.set_scene_palette("Океан", scene="ink")
+    assert manager.mode == SCENE

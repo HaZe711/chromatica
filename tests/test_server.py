@@ -34,6 +34,20 @@ def test_scene_without_title_uses_file_name(tmp_path):
     ]
 
 
+def test_scene_palettes_are_parsed(tmp_path):
+    (tmp_path / "c.glsl").write_text(
+        "// palette: Ночь\n"
+        "// scene-palette: Ночь = #000000, #ff0000, #00ff00, #0000ff, #ffffff, #808080\n"
+        "// scene-palette: Мало = #000000, #ffffff\n",
+        encoding="utf-8",
+    )
+    [entry] = list_scenes(tmp_path)
+    assert entry["palette"] == "Ночь"
+    assert list(entry["own_palettes"]) == ["Ночь"]
+    assert entry["own_palettes"]["Ночь"][1] == [1.0, 0.0, 0.0]
+    assert entry["own_palettes"]["Ночь"][5] == [0.502, 0.502, 0.502]
+
+
 def test_scene_files_define_render():
     for path in (WEB_DIR / "scenes").glob("*.glsl"):
         assert "vec3 render(vec2 uv)" in path.read_text(encoding="utf-8"), path.name

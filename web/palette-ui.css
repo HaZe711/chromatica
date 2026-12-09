@@ -101,6 +101,8 @@
 }
 .palette-ui .pal-creator[hidden] { display: none; }
 .palette-ui .pal-creator-row { display: flex; gap: 8px; align-items: center; }
+.palette-ui .pal-scene-only { margin-left: 0; align-self: flex-start; }
+.palette-ui .pal-scene-only[hidden] { display: none; }
 .palette-ui .pal-name-input {
   flex: 1;
   min-width: 0;

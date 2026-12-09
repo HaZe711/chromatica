@@ -297,7 +297,21 @@ class PaletteManager:
         self._lock = threading.Lock()
         self._on_change = on_change
         self.user_presets: dict[str, list] = {
-            name: colors for name, colors in saved.get("user_presets", {}).items() if _valid(colors)
+            name: colors for name, colors in _dict(saved.get("user_presets")).items() if _valid(colors)
+        }
+        # Палитры, которые живут только в своей сцене: из файла сцены (scene_own,
+        # приходят при её открытии) и свои палитры пользователя «для этой сцены».
+        self.scene_name = ""
+        self.scene_own: dict[str, list] = {}
+        self.scene_presets: dict[str, dict[str, list]] = {
+            sname: {n: c for n, c in _dict(presets).items() if isinstance(n, str) and _valid(c)}
+            for sname, presets in _dict(saved.get("scene_presets")).items() if isinstance(sname, str)
+        }
+        self.scene_presets = {k: v for k, v in self.scene_presets.items() if v}
+        # Что выбрано в каждой сцене: режим, пресет, цвета с правками.
+        self.scene_choices: dict[str, dict] = {
+            sname: choice for sname, choice in _dict(saved.get("scene_choices")).items()
+            if isinstance(sname, str) and isinstance(choice, dict)
         }
         mode = saved.get("mode", SCENE)
         self.mode = mode if mode in (SCENE, AUTO, "preset") else SCENE
@@ -379,15 +393,16 @@ class PaletteManager:
         return Palette.from_colors(from_oklab(self._live_lab))
 
     def active_candidates(self) -> list[str]:
-        """Пул пресетов для автовыбора: настройки текущей сцены → её дефолт → общий список."""
+        """Пул пресетов для автовыбора: настройки текущей сцены → её палитры и подходящие → общий список."""
         if self.scene_name and self.scene_name in self.scene_candidates:
             valid = [n for n in self.scene_candidates[self.scene_name] if self._exists(n)]
             if valid:
                 return valid
-        if self.scene_defaults:
-            valid = [n for n in self.scene_defaults if self._exists(n)]
-            if valid:
-                return valid
+        # По умолчанию: палитры из файла сцены + подходящие общие из `// palettes:`.
+        defaults = list(dict.fromkeys([*self.scene_own, *self.scene_defaults]))
+        valid = [n for n in defaults if self._exists(n)]
+        if valid:
+            return valid
         return list(self.auto_candidates)
 
     def state(self) -> dict:
@@ -414,8 +429,7 @@ class PaletteManager:
                 ],
                 "examples": {name: len(points) for name, points in self.examples.items() if points},
                 "current": self._current_name(),
-                "presets": [{"name": name, "builtin": True, "colors": _rounded(colors)} for name, colors in PRESETS.items()]
-                + [{"name": name, "builtin": False, "colors": _rounded(colors)} for name, colors in self.user_presets.items()],
+                "presets": self._preset_list(),
             }
 
     def to_settings(self) -> dict:
@@ -429,6 +443,8 @@ class PaletteManager:
             "scene_candidates": {k: list(v) for k, v in self.scene_candidates.items()},
             "examples": self.examples,
             "user_presets": self.user_presets,
+            "scene_presets": self.scene_presets,
+            "scene_choices": self._all_choices(),
         }
 
     # ----- команды -----
@@ -459,17 +475,23 @@ class PaletteManager:
             self.modified = True
         self._changed()
 
-    def save(self, name: str, colors=None) -> bool:
+    def save(self, name: str, colors=None, scene_only: bool = False) -> bool:
+        """Своя палитра: для всех сцен или (scene_only) только для открытой."""
         name = name.strip()[:40]
-        if not name or name in PRESETS or name in (SCENE, AUTO):
+        if not name or name in PRESETS or name in (SCENE, AUTO) or name in self.scene_own:
             return False
         if colors is not None and not _valid(colors):
             return False
         with self._lock:
-            base = np.clip(np.asarray(colors, np.float32), 0.0, 1.0) if colors is not None else self.base_colors()
-            self.user_presets[name] = _rounded(base)
+            base = _rounded(np.clip(np.asarray(colors, np.float32), 0.0, 1.0) if colors is not None else self.base_colors())
+            if scene_only and self.scene_name:
+                self.scene_presets.setdefault(self.scene_name, {})[name] = base
+                self.user_presets.pop(name, None)  # одно имя — одна палитра
+            else:
+                self.user_presets[name] = base
+                self._scene_user().pop(name, None)
             self.mode, self.preset, self.modified = "preset", name, False
-            self.colors = np.asarray(self.user_presets[name], np.float32)
+            self.colors = np.asarray(base, np.float32)
             # Новая кастомная палитра сразу включается в пул текущей сцены.
             if self.scene_name:
                 pool = self.active_candidates()
@@ -490,9 +512,15 @@ class PaletteManager:
 
     def delete(self, name: str) -> None:
         with self._lock:
-            if name not in self.user_presets:
+            scene_user = self._scene_user()
+            if name in scene_user:
+                del scene_user[name]
+                if not scene_user:
+                    self.scene_presets.pop(self.scene_name, None)
+            elif name in self.user_presets:
+                del self.user_presets[name]
+            else:
                 return
-            del self.user_presets[name]
             self.examples.pop(name, None)
             if name in self.auto_candidates:
                 self.auto_candidates.remove(name)
@@ -565,20 +593,34 @@ class PaletteManager:
             self.examples.pop(name, None)
         self._changed()
 
-    def set_scene_palette(self, name: str, scene: str = "", defaults: list[str] | None = None) -> None:
+    def set_scene_palette(
+        self, name: str, scene: str = "", defaults: list[str] | None = None, own: dict | None = None
+    ) -> None:
+        """Открыта сцена: её родная палитра, подходящие общие и свои палитры из файла.
+        При смене сцены запоминает выбор прошлой и возвращает выбор новой."""
         with self._lock:
+            switching = bool(scene) and scene != self.scene_name
+            clean_own = {n: _rounded(c) for n, c in _dict(own).items() if isinstance(n, str) and _valid(c)}
+            own_changed = own is not None and clean_own != self.scene_own
+            if switching:
+                if self.scene_name:
+                    self.scene_choices[self.scene_name] = self._choice()
+                self.scene_name = scene
+            if own is not None or switching:
+                self.scene_own = clean_own if own is not None else {}
             name = name if self._exists(name) else DEFAULT_PRESET
             clean_defaults = [n for n in (defaults or []) if self._exists(n)]
             changed = (
-                name != self.scene_palette
-                or (scene and scene != self.scene_name)
+                switching
+                or own_changed
+                or name != self.scene_palette
                 or (defaults is not None and clean_defaults != self.scene_defaults)
             )
             if not changed:
                 return
             self.scene_palette = name
-            if scene:
-                self.scene_name = scene
+            if switching:
+                self._restore_choice(self.scene_choices.get(scene))
             if defaults is not None:
                 self.scene_defaults = clean_defaults
             if self.mode == AUTO and self.auto_current not in self.active_candidates():
@@ -649,11 +691,65 @@ class PaletteManager:
             return self.auto_current
         return self.preset
 
+    def _scene_user(self) -> dict[str, list]:
+        """Свои палитры пользователя для открытой сцены (пустой словарь — нет)."""
+        return self.scene_presets.get(self.scene_name, {}) if self.scene_name else {}
+
     def _exists(self, name: str) -> bool:
-        return name in PRESETS or name in self.user_presets
+        return name in self.scene_own or name in self._scene_user() or name in self.user_presets or name in PRESETS
 
     def _preset_colors(self, name: str) -> list:
-        return self.user_presets.get(name) or PRESETS.get(name) or PRESETS[DEFAULT_PRESET]
+        return (
+            self.scene_own.get(name)
+            or self._scene_user().get(name)
+            or self.user_presets.get(name)
+            or PRESETS.get(name)
+            or PRESETS[DEFAULT_PRESET]
+        )
+
+    def _preset_list(self) -> list[dict]:
+        """Палитры, доступные в открытой сцене: сначала её собственные, потом общие.
+        scope: scene — из файла сцены, scene_user — своя для этой сцены,
+        user — своя для всех, builtin — встроенная."""
+        result, seen = [], set()
+        groups = [
+            (self.scene_own, "scene"), (self._scene_user(), "scene_user"),
+            (self.user_presets, "user"), (PRESETS, "builtin"),
+        ]
+        for presets, scope in groups:
+            for name, colors in presets.items():
+                if name in seen:
+                    continue
+                seen.add(name)
+                result.append({"name": name, "builtin": scope in ("scene", "builtin"), "scope": scope, "colors": _rounded(colors)})
+        return result
+
+    def _choice(self) -> dict:
+        return {"mode": self.mode, "preset": self.preset, "colors": _rounded(self.colors), "modified": self.modified}
+
+    def _restore_choice(self, choice: dict | None) -> None:
+        """Выбор сцены; без запомненного — её родная палитра."""
+        choice = choice if isinstance(choice, dict) else {}
+        mode = choice.get("mode", SCENE)
+        preset = choice.get("preset", "")
+        if mode == "preset" and not self._exists(preset):
+            mode = SCENE
+        self.mode = mode if mode in (SCENE, AUTO, "preset") else SCENE
+        if self.mode == "preset":
+            self.preset = preset
+            colors = choice.get("colors")
+            self.modified = bool(choice.get("modified")) and _valid(colors)
+            self.colors = np.asarray(colors if self.modified else self._preset_colors(preset), np.float32)
+        else:
+            self.modified = False
+        if self.mode == AUTO:
+            self._auto_needs_pick = True
+
+    def _all_choices(self) -> dict[str, dict]:
+        choices = dict(self.scene_choices)
+        if self.scene_name:
+            choices[self.scene_name] = self._choice()
+        return choices
 
     def _changed(self, persist: bool = True) -> None:
         if self._on_change is not None:
@@ -662,6 +758,10 @@ class PaletteManager:
 
 def _rounded(colors: np.ndarray) -> list:
     return np.round(np.asarray(colors, np.float64), 4).tolist()
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _valid(colors, count: int = N_COLORS) -> bool:

@@ -61,6 +61,9 @@ const MARKUP = `
       <button type="button" class="pal-creator-save">Сохранить</button>
       <button type="button" class="pal-creator-cancel">Отмена</button>
     </div>
+    <label class="pal-toggle pal-scene-only" title="Палитра будет видна только в этой сцене; иначе — во всех">
+      <input class="pal-scene-only-input" type="checkbox" checked><span>Только для этой сцены</span>
+    </label>
     <div class="pal-creator-hint">Палитра сохранится с текущими 6 цветами и сразу попадёт в автовыбор этой сцены.</div>
   </div>
   <div class="pal-auto" hidden>
@@ -106,8 +109,11 @@ export function createPaletteUI(root, send) {
   }
 
   function openCreator() {
-    const builtin = state?.presets.find((x) => x.name === state.preset)?.builtin;
-    nameInput.value = state && state.mode === "preset" && !builtin ? state.preset : "";
+    const current = state?.presets.find((x) => x.name === state.preset);
+    nameInput.value = state && state.mode === "preset" && current && !current.builtin ? state.preset : "";
+    // Правим свою палитру — сохраняем туда же, где она лежит; новую — по умолчанию для сцены.
+    $(".pal-scene-only").hidden = !state?.scene_name;
+    $(".pal-scene-only-input").checked = current && !current.builtin ? current.scope === "scene_user" : true;
     creator.hidden = false;
     nameInput.focus();
     nameInput.select();
@@ -124,7 +130,7 @@ export function createPaletteUI(root, send) {
       nameInput.focus();
       return;
     }
-    send({ type: "palette_save", name });
+    send({ type: "palette_save", name, scene_only: !!state?.scene_name && $(".pal-scene-only-input").checked });
     closeCreator();
   }
 
@@ -150,16 +156,28 @@ export function createPaletteUI(root, send) {
     const select = $(".pal-preset");
     const option = (value, text) => Object.assign(document.createElement("option"), { value, textContent: text });
     const recSet = new Set(p.scene_defaults?.length ? p.scene_defaults : []);
-    const selectKey = JSON.stringify([p.scene_palette, p.auto_current, p.scene_defaults, p.presets.map((x) => [x.name, x.builtin])]);
+    const selectKey = JSON.stringify([p.scene_palette, p.auto_current, p.scene_defaults, p.presets.map((x) => [x.name, x.scope])]);
     if (select.dataset.key !== selectKey) {
       select.dataset.key = selectKey;
-      const custom = p.presets.filter((x) => !x.builtin);
-      const builtins = p.presets.filter((x) => x.builtin);
+      // Сначала палитры этой сцены, потом подходящие к ней, свои общие и остальные.
+      // ★ — своя палитра пользователя.
+      const group = (label, presets) => {
+        if (!presets.length) return [];
+        const el = Object.assign(document.createElement("optgroup"), { label });
+        el.append(...presets.map((preset) => option(preset.name, (preset.builtin ? "" : "★ ") + preset.name)));
+        return [el];
+      };
+      const ofScene = p.presets.filter((x) => x.scope === "scene" || x.scope === "scene_user");
+      const shared = p.presets.filter((x) => x.scope === "user" || x.scope === "builtin");
+      const fits = shared.filter((x) => recSet.has(x.name));
+      const rest = shared.filter((x) => !recSet.has(x.name));
       const list = [
         option(SCENE, `Как у сцены (${p.scene_palette})`),
         option(AUTO, `Автовыбор (${p.auto_current})`),
-        ...custom.map((preset) => option(preset.name, `★ ${preset.name}`)),
-        ...builtins.map((preset) => option(preset.name, recSet.size && recSet.has(preset.name) ? `• ${preset.name}` : preset.name)),
+        ...group("Палитры сцены", ofScene),
+        ...group("Подходят к сцене", fits),
+        ...group("Свои", rest.filter((x) => x.scope === "user")),
+        ...group("Все", rest.filter((x) => x.scope === "builtin")),
       ];
       select.replaceChildren(...list);
     }
@@ -222,7 +240,7 @@ export function createPaletteUI(root, send) {
     });
 
     $(".pal-adaptive").checked = p.adaptive;
-    const userPreset = p.mode === "preset" && p.presets.some((x) => x.name === p.preset && !x.builtin);
+    const userPreset = p.mode === "preset" && p.presets.some((x) => x.name === p.preset && (x.scope === "user" || x.scope === "scene_user"));
     $(".pal-save").textContent = p.modified ? "Сохранить…" : "+ Своя палитра";
     $(".pal-reset").disabled = !p.modified;
     $(".pal-delete").disabled = !userPreset;
