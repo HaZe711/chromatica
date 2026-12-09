@@ -314,6 +314,41 @@ function program(fragmentSource, vertexShader = fullscreenVertex) {
   return { prog, locations: new Map() };
 }
 
+// Сборка сцены в фоне: с KHR_parallel_shader_compile драйвер компилирует и
+// линкует без блокировки, а мы лишь опрашиваем готовность, пока прежняя сцена
+// продолжает рисоваться. Тяжёлые шейдеры (у «Орбиты» — секунды) иначе
+// замораживали экран целиком. Без расширения ведёт себя как program().
+const parallelCompile = gl.getExtension("KHR_parallel_shader_compile");
+
+function programAsync(fragmentSource, vertexShader = fullscreenVertex) {
+  const fragment = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(fragment, fragmentSource);
+  gl.compileShader(fragment);
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vertexShader);
+  gl.attachShader(prog, fragment);
+  gl.linkProgram(prog);
+  const finish = () => {
+    let error = null;
+    if (!gl.getShaderParameter(fragment, gl.COMPILE_STATUS)) error = gl.getShaderInfoLog(fragment);
+    else if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) error = gl.getProgramInfoLog(prog);
+    gl.deleteShader(fragment);
+    if (error) {
+      gl.deleteProgram(prog);
+      throw new Error(error);
+    }
+    return { prog, locations: new Map() };
+  };
+  if (!parallelCompile) return Promise.resolve().then(finish);
+  return new Promise((resolve, reject) => {
+    const poll = () => {
+      if (!gl.getProgramParameter(prog, parallelCompile.COMPLETION_STATUS_KHR)) return setTimeout(poll, 16);
+      try { resolve(finish()); } catch (error) { reject(error); }
+    };
+    poll();
+  });
+}
+
 function deleteProgram(p) {
   if (p) gl.deleteProgram(p.prog);
 }
@@ -879,11 +914,8 @@ function reportScenePalette() {
   }
 }
 
-function buildParticles(meta, prelude, source, previous) {
-  if (!/\bvoid\s+updateParticle\s*\(/.test(source)) return null;
+function buildParticles(meta, update, drawProgram, previous) {
   const width = Math.max(1, Math.round(Math.sqrt(meta.particles)));
-  const update = program(prelude + source + UPDATE_MAIN);
-  const drawProgram = program(prelude + source + PARTICLE_MAIN, particleVertex);
   // Состояние сохраняется при живой правке, если число частиц не поменялось.
   if (previous?.particles?.width === width) {
     const { state } = previous.particles;
@@ -910,22 +942,45 @@ function destroyScene(scene) {
   }
 }
 
-function buildScene(name, source) {
+// Номер последней запрошенной сборки: если пока шейдер компилировался,
+// попросили другую сцену, устаревший результат молча выбрасывается.
+let buildToken = 0;
+let buildsInFlight = 0;
+let loadRequest = 0;
+
+// Возвращает true, если сцена собрана и стала текущей, false — если сборку
+// обогнала более новая. Ошибку компиляции бросает только для актуальной.
+async function buildScene(name, source) {
+  const token = ++buildToken;
   const params = parseParams(source);
   const declarations = params.map((p) => `uniform float ${p.name};`).join("\n");
   const prelude = SCENE_PRELUDE.replace("#line 1", `${declarations}\n#line 1`);
   const meta = parseMeta(source);
-  const compiled = program(prelude + source + SCENE_MAIN);
-  const previous = scenes.current;
-  let particles, present = null;
+  const hasParticles = /\bvoid\s+updateParticle\s*\(/.test(source);
+  // Все программы сцены компилируются одновременно.
+  const jobs = [
+    programAsync(prelude + source + SCENE_MAIN),
+    /\bvec3\s+present\s*\(/.test(source) ? programAsync(prelude + source + PRESENT_MAIN) : null,
+    hasParticles ? programAsync(prelude + source + UPDATE_MAIN) : null,
+    hasParticles ? programAsync(prelude + source + PARTICLE_MAIN, particleVertex) : null,
+  ];
+  buildsInFlight++;
+  let results;
   try {
-    if (/\bvec3\s+present\s*\(/.test(source)) present = program(prelude + source + PRESENT_MAIN);
-    particles = buildParticles(meta, prelude, source, previous?.name === name ? previous : null);
-  } catch (error) {
-    deleteProgram(compiled);
-    deleteProgram(present);
-    throw error;
+    results = await Promise.allSettled(jobs.map((job) => job || Promise.resolve(null)));
+  } finally {
+    buildsInFlight--;
   }
+  const built = results.map((r) => (r.status === "fulfilled" ? r.value : null));
+  const failure = results.find((r) => r.status === "rejected");
+  if (failure || token !== buildToken) {
+    built.forEach(deleteProgram);
+    if (token !== buildToken) return false;
+    throw failure.reason;
+  }
+  const [compiled, present, update, drawProgram] = built;
+  const previous = scenes.current;
+  const particles = hasParticles ? buildParticles(meta, update, drawProgram, previous?.name === name ? previous : null) : null;
   destroyScene(previous);
 
   const saved = loadParamState(name);
@@ -944,6 +999,7 @@ function buildScene(name, source) {
   screenUI.setCurrentScene(name, meta.title || name, params.length > 0, previous !== null && previous.name !== name);
   showError("");
   reportScenePalette();
+  return true;
 }
 
 function resetCurrentParams() {
@@ -1039,10 +1095,17 @@ async function loadScene(index) {
   if (!scenes.list.length) return;
   scenes.index = (index + scenes.list.length) % scenes.list.length;
   const { name } = scenes.list[scenes.index];
+  const request = ++loadRequest;
   try {
-    buildScene(name, await fetchScene(name));
+    // Пока новая сцена собирается, прежняя продолжает играть.
+    const source = await fetchScene(name);
+    if (request !== loadRequest) return;
+    if (!(await buildScene(name, source))) return;
     clearScene();
   } catch (error) {
+    // Ошибка устаревшего запроса (например, сеть) не должна сбить более новый.
+    if (request !== loadRequest) return;
+    buildToken++;  // и более старая сборка, если ещё идёт, не должна её перекрыть
     destroyScene(scenes.current);
     scenes.current = { name, source: null, meta: parseMeta(""), program: null, particles: null, params: [], values: {}, auto: {}, time: musicTime };
     ui.title.textContent = scenes.list[scenes.index].title;
@@ -1057,12 +1120,12 @@ async function loadScene(index) {
 // Живая правка: раз в секунду перечитываем файл текущей сцены.
 async function watchScene() {
   const current = scenes.current;
-  if (current) {
+  if (current && !buildsInFlight) {
     try {
       const source = await fetchScene(current.name);
-      if (source !== current.source && scenes.current === current) {
+      if (source !== current.source && scenes.current === current && !buildsInFlight) {
         try {
-          buildScene(current.name, source);
+          await buildScene(current.name, source);
         } catch (error) {
           current.source = source;  // не пересобираем ту же ошибку каждую секунду
           showError(String(error.message || error));
