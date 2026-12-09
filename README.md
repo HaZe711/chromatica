@@ -41,7 +41,7 @@ monitor, in a browser, or on a TV.
 - **10 GLSL scenes**, from a classic spectrum to wet paint, northern lights and
   marbled smoke. Parameter sliders with an "auto" mode
   that lets a value follow the character of the music.
-- **OKLab palettes**: 14 presets, manual editing, automatic selection by sound
+- **OKLab palettes**: 15 presets, manual editing, automatic selection by sound
   and gentle hue adaptation.
 - **TV and phone.** The visuals open in a TV browser over Wi-Fi, and your phone
   becomes a remote.
@@ -155,7 +155,7 @@ A palette is 6 key colors around a circle, joined by a smooth gradient in the
 perceptual OKLab color space.
 
 - **Scene default**: each scene has its own native palette.
-- **Presets**: 14 built-in palettes, from Rainbow and Neon to Synthwave, Amber
+- **Presets**: 15 built-in palettes, from Rainbow and Neon to Synthwave, Amber
   and Copper & Ink.
 - **Manual editing**: change any of the 6 colors on screen, save the result as
   your own preset (★) or reset it.
