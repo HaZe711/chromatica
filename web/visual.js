@@ -55,7 +55,10 @@ uniform float uVoiceSeed, uVoiceLength, uVoiceIdle;
 // цвета; сглажено по кругу), минорный ли он (0/1, сглажено), сколько раз
 // сменился, мажорность звучания 0..1.
 uniform float uChordHue, uChordMinor, uChordCount, uMood;
-uniform float uBeatPhase;       // фаза доли 0..1
+uniform float uBeatPhase;       // фаза доли 0..1 (плавная: между сообщениями часы идут по темпу)
+uniform float uBarPhase;        // фаза такта 0..1 (4 доли)
+uniform float uBeat;            // номер доли (для hash)
+uniform float uBeatConf;        // уверенность в темпе и фазе 0..1; без неё помощники доли молчат
 uniform float uPartCount;       // сколько раз сменилась часть трека
 uniform float uPartAge;         // секунд с последней смены части (для плавных перестроек)
 // Драматургия (сглажено, 0..1): нарастание, провал, дроп (гаснет за ~такт),
@@ -140,6 +143,32 @@ float spectrumAt(float x, float age) {
   float row = uHistoryHead - age * ${HISTORY_RATE}.0;
   return texture(uHistory, vec2(clamp(x, 0.0, 1.0) * (63.0 / 64.0) + 0.5 / 64.0, (row + 0.5) / ${HISTORY_ROWS}.0)).r;
 }
+
+// ---------- доля, драматургия, дыхание (обоснование — docs/research) ----------
+// Помощники доли предсказаны по часам, поэтому попадают в долю без задержки
+// анализа и позволяют готовиться к удару. Все они умножены на beatDrive():
+// пока темп не найден или пульс в музыке не бьёт, они молчат, и сцена
+// держится на откликах uKick / uDrops.
+
+// Насколько музыка «качает» долей 0..1: уверенность часов × как часто бьёт
+// бочка (uPunch усреднён за секунды, поэтому не мигает). Спокойной плавной
+// музыке рывки на долю не идут — там движение должно быть протяжным.
+float beatDrive() { return uBeatConf * smoothstep(0.15, 0.6, uPunch); }
+// Удар на долю: 1 ровно на доле, гаснет за ~четверть доли.
+float beatImpact() { return exp(-uBeatPhase * 9.0) * beatDrive(); }
+// То же на первую долю такта.
+float barImpact() { return exp(-uBarPhase * 36.0) * beatDrive(); }
+// Прыгающий мяч: 0 на доле, вершина посередине, быстрее всего у удара. Глаз
+// считывает долю по такому движению почти как ухо, а по миганию — плохо.
+float beatBounce() { float x = 2.0 * uBeatPhase - 1.0; return (1.0 - x * x) * beatDrive(); }
+// Замах: 0 большую часть доли, растёт в последней четверти и сбрасывается на
+// доле. Сцена «готовится» (сжимается, приглушается), удар её отпускает.
+float anticipation() { return smoothstep(0.7, 1.0, uBeatPhase) * beatDrive(); }
+// Сдерживание перед дропом 0..1. Нарастания детектор находит часто, поэтому
+// реагировать мягко: сжатие и приглушение, а не рост, — чтобы дропу было куда раскрыться.
+float holdBack() { return uBuild * (1.0 - uDrop); }
+// Медленное дыхание -1..1, ~10 с на вдох и выдох (ритм покоя); в брейкдауне глубже.
+float breath() { return sin(TAU * uTime / 10.0) * mix(0.35, 1.0, uBreakdown); }
 
 float particleId(ivec2 cell) { return hash12(vec2(cell) + 0.5); }
 
@@ -584,6 +613,9 @@ const music = {
   chordHue: 0, chordHueTarget: 0, minor: 0, minorTarget: 0, chord: "", chordCount: 0,
   mood: 0.5, moodTarget: 0.5,
   phase: 0, partStart: -1, partCount: 0, partTime: -1e6,
+  // Часы: сервер присылает долю и темп, а между сообщениями (и с учётом
+  // задержки анализа) доля идёт сама — так фаза плавная и её можно упреждать.
+  beatPos: 0, beatTarget: 0, beatAt: 0, bpm: 0, beatConf: 0, beatConfTarget: 0, barOffset: 0,
   build: 0, buildTarget: 0, breakdown: 0, breakdownTarget: 0,
   drop: 0, dropTarget: 0, intensity: 0, intensityTarget: 0,
   drops: [],  // { seed, time, strength, band, accent }, новые в конце
@@ -621,7 +653,12 @@ function readMusic(f) {
   }
   const c = f.clock;
   if (c) {
-    music.phase = c.phase ?? 0;
+    const pos = (c.beat ?? 0) + (c.phase ?? 0);
+    music.beatTarget = pos;
+    music.beatAt = performance.now() / 1000;
+    music.bpm = c.bpm ?? 0;
+    music.beatConfTarget = music.bpm > 0 ? (c.confidence ?? 0) : 0;
+    music.barOffset = (((c.bar_beat ?? 0) - (c.beat ?? 0)) % 4 + 4) % 4;
     if (c.part_start >= 0 && c.part_start !== music.partStart) {
       if (music.partStart >= 0) { music.partCount++; music.partTime = performance.now() / 1000; }
       music.partStart = c.part_start;
@@ -669,6 +706,26 @@ function smoothMusic(dt) {
   // Дроп — вспышка: вверх мгновенно, вниз плавно (огибающая уже гаснет за такт).
   music.drop = Math.max(music.dropTarget, music.drop + (music.dropTarget - music.drop) * k(0.15));
   music.intensity += (music.intensityTarget - music.intensity) * k(0.2);
+  tickBeatClock(dt);
+}
+
+// Задержка от звука до кадра, которую упреждают часы (захват + анализ + доставка).
+const BEAT_LEAD = 0.04;
+
+function tickBeatClock(dt) {
+  const rate = music.bpm / 60;
+  music.beatConf += (music.beatConfTarget - music.beatConf) * (1 - Math.exp(-dt / 0.5));
+  if (rate <= 0) return;
+  // Где доля сейчас по последнему сообщению, с упреждением задержки.
+  const target = music.beatTarget + (performance.now() / 1000 - music.beatAt + BEAT_LEAD) * rate;
+  const error = target - music.beatPos;
+  if (Math.abs(error) > 0.5) {
+    music.beatPos = target;  // сбой или новый трек — прыгаем сразу
+  } else {
+    // Подтягиваемся мягко и не идём назад: фаза должна течь вперёд.
+    music.beatPos += Math.max(0, dt * rate + error * Math.min(1, dt * 4));
+  }
+  music.phase = music.beatPos - Math.floor(music.beatPos);
 }
 
 function dropUniforms() {
@@ -1255,7 +1312,9 @@ function frame(now) {
     uPitch: music.pitch, uPitchPrev: music.pitchPrev, uPitchConf: music.conf, uMelody: music.melody,
     uVoiceSeed: music.voiceSeed, uVoiceLength: music.voiceLength, uVoiceIdle: music.voiceIdle,
     uChordHue: music.chordHue, uChordMinor: music.minor, uChordCount: music.chordCount, uMood: music.mood,
-    uBeatPhase: music.phase, uPartCount: music.partCount, uPartAge: now / 1000 - music.partTime,
+    uBeatPhase: music.phase, uBeat: Math.floor(music.beatPos), uBeatConf: music.beatConf,
+    uBarPhase: ((Math.floor(music.beatPos) + music.barOffset) % 4 + music.phase) / 4,
+    uPartCount: music.partCount, uPartAge: now / 1000 - music.partTime,
     uBuild: music.build, uBreakdown: music.breakdown, uDrop: music.drop, uIntensity: music.intensity,
     ...dropUniforms(),
     ...(scene?.values ?? {}),
