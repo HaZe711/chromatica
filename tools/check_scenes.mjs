@@ -89,6 +89,13 @@ const browser = spawn(process.env.CHROME_PATH || 'C:/Program Files (x86)/Microso
   `--user-data-dir=${profile}`, '--window-size=1280,800', 'about:blank'
 ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
 browser.stderr.on('data', data => { if (process.env.DEBUG_SCENES) process.stderr.write(data); });
+// browser.kill() завершает только главный процесс: на Windows дочерние (GPU,
+// рендерер) остаются жить и копятся от запуска к запуску. Гасим всё дерево.
+const killBrowser = () => {
+  if (process.platform === 'win32') {
+    try { execFileSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+  } else browser.kill();
+};
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let ws;
 try {
@@ -207,5 +214,5 @@ try {
   console.log(`Checked ${only.length} scenes; screenshots: ${output}`);
   await call('Browser.close');
 } finally {
-  ws?.close(); browser.kill(); imageServer.kill(); server.close();
+  ws?.close(); killBrowser(); imageServer.kill(); server.close();
 }
