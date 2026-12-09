@@ -163,7 +163,7 @@ perceptual OKLab color space.
   music (energy, punch, density, timbre brightness). The "Fits this music"
   button remembers the character of the last ~15 seconds as an example for the
   current palette.
-- **Adaptation**: gently shifts hue and saturation to match the current sound.
+- **Adaptation**: gently follows the mood of the music: major is lighter and warmer, minor darker and cooler, energetic music more saturated.
 
 ## How it works
 

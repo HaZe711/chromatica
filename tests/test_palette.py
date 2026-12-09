@@ -1,6 +1,7 @@
 import numpy as np
 
 from chromatica.analysis.features import Features
+from chromatica.analysis.harmony import Harmony
 from chromatica.palette import (
     DEFAULT_PRESET,
     LUT_SIZE,
@@ -47,12 +48,36 @@ def test_lut_passes_through_key_colors_and_wraps():
     assert palette.sample(np.linspace(0, 1, 10)).shape == (10, 3)
 
 
-def test_adapt_warms_and_cools():
+def warm_minus_cool(colors) -> float:
+    """Насколько палитра тёплая: красного больше синего."""
+    return float((colors[:, 0] - colors[:, 2]).mean())
+
+
+def lightness(colors) -> float:
+    return float(to_oklab(colors)[:, 0].mean())
+
+
+def test_adapt_major_is_lighter_and_warmer_than_minor():
     colors = np.asarray(PRESETS["Радуга"], np.float32)
-    warm = adapt(colors, mood(brightness=0.0, energy=0.5))
-    cool = adapt(colors, mood(brightness=1.0, energy=0.5))
-    # У «холодной» версии больше синего относительно красного.
-    assert (cool[:, 2] - cool[:, 0]).mean() > (warm[:, 2] - warm[:, 0]).mean() + 0.1
+    major = adapt(colors, mood(harmony=Harmony(mood=1.0), energy=0.5, brightness=0.5))
+    minor = adapt(colors, mood(harmony=Harmony(mood=0.0), energy=0.5, brightness=0.5))
+    assert warm_minus_cool(major) > warm_minus_cool(minor) + 0.1
+    assert lightness(major) > lightness(minor) + 0.05
+
+
+def test_adapt_bright_timbre_is_lighter_not_colder():
+    colors = np.asarray(PRESETS["Радуга"], np.float32)
+    ringing = adapt(colors, mood(brightness=1.0, energy=0.5))
+    boomy = adapt(colors, mood(brightness=0.0, energy=0.5))
+    assert lightness(ringing) > lightness(boomy) + 0.02
+    assert warm_minus_cool(ringing) >= warm_minus_cool(boomy)
+
+
+def test_adapt_neutral_mood_keeps_hue():
+    colors = np.asarray(PRESETS["Неон"], np.float32)
+    neutral = adapt(colors, mood(energy=0.5, brightness=0.5))
+    hue = lambda c: np.arctan2(to_oklab(c)[:, 2], to_oklab(c)[:, 1])
+    assert np.allclose(np.angle(np.exp(1j * (hue(neutral) - hue(colors)))), 0.0, atol=0.02)
 
 
 def test_adapt_energy_controls_saturation():

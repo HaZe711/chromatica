@@ -108,29 +108,38 @@ class Palette:
 
 # ---------- адаптация ----------
 
-WARM_HUE = np.deg2rad(50.0)
-COOL_HUE = np.deg2rad(235.0)
+WARM_HUE = np.deg2rad(50.0)  # «тёплое» направление в OKLab (янтарь)
 
 
 def adapt(colors: np.ndarray, f: Features) -> np.ndarray:
-    """Подстраивает палитру под характер музыки.
+    """Подстраивает палитру под настроение музыки (обоснование — docs/research).
 
-    Яркий тембр (хэты, синты) уводит оттенки в холодную сторону, гулкий бас —
-    в тёплую; энергичная музыка делает цвета насыщеннее, спокойная — мягче.
+    Цвет связан с музыкой через эмоцию, у которой две оси:
+    - валентность (мажор ↔ минор): мажор светлее, теплее и чуть насыщеннее,
+      минор темнее и холоднее;
+    - возбуждение (энергия): насыщеннее, когда музыка энергичнее.
+    Оси складываются: быстрый минор — тёмный и насыщенный (драма, мощь), а не
+    «грустный»; медленный минор — тёмный, холодный и приглушённый.
+    Тембр — как высота: звонкий светлее и чуть теплее, гулкий бас темнее.
     """
     lab = to_oklab(colors)
     lightness, a, b = lab[:, 0], lab[:, 1], lab[:, 2]
-    chroma = np.hypot(a, b)
-    hue = np.arctan2(b, a)
 
-    warmth = f.brightness - 0.5  # > 0: тянем к холодному
-    target = COOL_HUE if warmth > 0 else WARM_HUE
-    delta = np.angle(np.exp(1j * (target - hue)))  # кратчайший поворот к цели
-    hue = hue + delta * min(abs(warmth) * 0.7, 0.35)
+    valence = float(np.clip(f.harmony.mood, 0.0, 1.0)) - 0.5  # -0.5 минор … 0.5 мажор
+    timbre = float(np.clip(f.brightness, 0.0, 1.0)) - 0.5  # -0.5 гулко … 0.5 звонко
 
-    chroma = chroma * (0.6 + 0.6 * f.energy)
-    lightness = lightness * (0.92 + 0.12 * f.energy)
-    adapted = np.stack([lightness, chroma * np.cos(hue), chroma * np.sin(hue)], axis=1)
+    # Насыщенность и светлота — главные рычаги (Valdez & Mehrabian).
+    saturation = (0.6 + 0.6 * f.energy) * (1.0 + 0.3 * valence)
+    a, b = a * saturation, b * saturation
+    lightness = lightness * (0.92 + 0.12 * f.energy) * (1.0 + 0.2 * valence + 0.12 * timbre)
+
+    # Теплота — сдвигом цветовой температуры, как баланс белого: вся палитра
+    # уходит к янтарю или к синеве. Поворот оттенка по кругу вёл синий через
+    # лиловый, а жёлтый — через болотно-зелёный.
+    warmth = 0.8 * valence + 0.3 * timbre  # > 0: теплее
+    a = a + warmth * 0.025
+    b = b + warmth * 0.07
+    adapted = np.stack([lightness, a, b], axis=1)
     return from_oklab(adapted).astype(np.float32)
 
 
