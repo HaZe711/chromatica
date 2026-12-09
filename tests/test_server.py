@@ -119,17 +119,17 @@ def test_remote_route_and_scene_params_ws_sync(tmp_path):
                 for _ in range(5):
                     await ws.receive_json(timeout=2.0)
 
-            await ws1.send_json({"type": "scene_params", "scene": "orbit", "values": {"clouds": 1.75}})
+            await ws1.send_json({"type": "scene_params", "scene": "ether", "values": {"edge": 1.75}})
             got = None
             for _ in range(10):
                 msg = await ws2.receive_json(timeout=2.0)
                 if msg.get("type") == "scene_params":
                     got = msg
                     break
-            assert got is not None and got["scene"] == "orbit" and got["values"]["clouds"] == 1.75
-            assert settings.get("scene_params")["orbit"]["values"]["clouds"] == 1.75
+            assert got is not None and got["scene"] == "ether" and got["values"]["edge"] == 1.75
+            assert settings.get("scene_params")["ether"]["values"]["edge"] == 1.75
 
-            await ws1.send_json({"type": "scene_params_reset", "scene": "orbit"})
+            await ws1.send_json({"type": "scene_params_reset", "scene": "ether"})
             reset_msg = None
             for _ in range(10):
                 msg = await ws2.receive_json(timeout=2.0)

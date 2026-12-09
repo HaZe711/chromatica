@@ -45,17 +45,6 @@ function sceneThumbSvg(name, rawColors) {
        <ellipse cx="80" cy="80" rx="58" ry="8" fill="${c(0, 0.22)}"/>`,
     );
   }
-  if (name === "space") {
-    return wrap(
-      `<radialGradient id="${uid}g"><stop offset="0%" stop-color="${c(0, 0.85)}"/><stop offset="55%" stop-color="${c(1, 0.45)}"/><stop offset="100%" stop-color="${c(3, 0)}"/></radialGradient>
-       <linearGradient id="${uid}d" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${c(0)}"/><stop offset="48%" stop-color="#fff4e6"/><stop offset="100%" stop-color="${c(2)}"/></linearGradient>`,
-      `<circle cx="80" cy="50" r="46" fill="url(#${uid}g)" opacity="0.45"/>
-       <ellipse cx="80" cy="50" rx="58" ry="12" fill="none" stroke="url(#${uid}d)" stroke-width="5.5" opacity="0.88" transform="rotate(-8 80 50)"/>
-       <circle cx="80" cy="50" r="19" fill="#020306" stroke="#ffecd2" stroke-width="1.6"/>
-       <path d="M22 54 Q80 68 138 46" fill="none" stroke="url(#${uid}d)" stroke-width="4" stroke-linecap="round" opacity="0.95"/>
-       <circle cx="24" cy="20" r="1.2" fill="#fff" opacity="0.7"/><circle cx="136" cy="24" r="1" fill="#fff" opacity="0.6"/><circle cx="128" cy="78" r="1.3" fill="${c(4)}" opacity="0.7"/>`,
-    );
-  }
   if (name === "ripples") {
     return wrap(
       `<radialGradient id="${uid}bg"><stop offset="0%" stop-color="${c(2, 0.35)}"/><stop offset="100%" stop-color="${c(0, 0.14)}"/></radialGradient>`,
@@ -102,17 +91,6 @@ function sceneThumbSvg(name, rawColors) {
       `<ellipse cx="80" cy="50" rx="56" ry="38" fill="url(#${uid}s)"/>${dots}`,
     );
   }
-  if (name === "landscape") {
-    return wrap(
-      `<linearGradient id="${uid}sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${c(5)}"/><stop offset="100%" stop-color="${c(0)}"/></linearGradient>`,
-      `<rect width="160" height="58" fill="${c(1, 0.16)}"/>
-       <circle cx="80" cy="40" r="19" fill="url(#${uid}sun)"/>
-       <g stroke="#07090f" stroke-width="2"><line x1="60" y1="45" x2="100" y2="45"/><line x1="60" y1="50" x2="100" y2="50"/><line x1="60" y1="55" x2="100" y2="55"/></g>
-       <path d="M0 64 L26 48 L48 60 L72 44 L96 58 L122 46 L144 58 L160 52 L160 100 L0 100 Z" fill="#080a12" stroke="${c(3)}" stroke-width="1.5"/>
-       <path d="M0 78 L34 62 L62 74 L92 60 L126 74 L160 66" fill="none" stroke="${c(0)}" stroke-width="1.4" opacity="0.8"/>
-       <path d="M0 90 L160 90 M40 64 L10 100 M80 64 L80 100 M120 64 L150 100" stroke="${c(2, 0.4)}" stroke-width="1"/>`,
-    );
-  }
   if (name === "ink") {
     return wrap(
       `<radialGradient id="${uid}i1"><stop offset="0%" stop-color="${c(3, 0.85)}"/><stop offset="100%" stop-color="${c(1, 0)}"/></radialGradient>
@@ -121,15 +99,6 @@ function sceneThumbSvg(name, rawColors) {
        <ellipse cx="106" cy="54" rx="40" ry="26" fill="url(#${uid}i2)" transform="rotate(24 106 54)"/>
        <path d="M18 68 C48 24 84 74 142 32" fill="none" stroke="${c(2, 0.6)}" stroke-width="5" stroke-linecap="round"/>`,
     );
-  }
-  if (name === "glass") {
-    const wedges = Array.from({ length: 8 }, (_, i) => {
-      const a1 = (i / 8) * Math.PI * 2, a2 = ((i + 1) / 8) * Math.PI * 2;
-      const x1 = (80 + Math.cos(a1) * 62).toFixed(1), y1 = (50 + Math.sin(a1) * 62).toFixed(1);
-      const x2 = (80 + Math.cos(a2) * 62).toFixed(1), y2 = (50 + Math.sin(a2) * 62).toFixed(1);
-      return `<polygon points="80,50 ${x1},${y1} ${x2},${y2}" fill="${c(i, 0.72)}" stroke="#090b10" stroke-width="2.2"/>`;
-    }).join("");
-    return wrap("", `${wedges}<circle cx="80" cy="50" r="15" fill="${c(1)}" stroke="#090b10" stroke-width="2.2"/>`);
   }
   if (name === "spectrum") {
     const heights = [28, 44, 58, 72, 62, 50, 66, 78, 54, 42, 60, 48, 34, 24];
@@ -163,18 +132,6 @@ function sceneThumbSvg(name, rawColors) {
        <path d="M28 62 C54 34 74 74 110 38 C126 24 136 40 144 48" fill="none" stroke="${c(4, 0.45)}" stroke-width="3.5" stroke-linecap="round"/>
        <circle cx="80" cy="50" r="22" fill="none" stroke="url(#${uid}e2)" stroke-width="2.6" opacity="0.95"/>
        <circle cx="104" cy="38" r="4" fill="#fff" opacity="0.9"/><circle cx="54" cy="60" r="3" fill="${c(3)}" opacity="0.85"/>`,
-    );
-  }
-  if (name === "orbit") {
-    return wrap(
-      `<radialGradient id="${uid}op" cx="35%" cy="35%"><stop offset="0%" stop-color="${c(2)}"/><stop offset="60%" stop-color="${c(0)}"/><stop offset="100%" stop-color="#05060c"/></radialGradient>
-       <linearGradient id="${uid}or" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="${c(3)}" stop-opacity="0.2"/><stop offset="50%" stop-color="${c(2)}"/><stop offset="100%" stop-color="${c(4)}" stop-opacity="0.3"/></linearGradient>`,
-      `<ellipse cx="96" cy="52" rx="68" ry="16" fill="none" stroke="url(#${uid}or)" stroke-width="7" opacity="0.55" transform="rotate(-14 96 52)"/>
-       <circle cx="98" cy="46" r="24" fill="url(#${uid}op)" stroke="${c(3, 0.65)}" stroke-width="1.2"/>
-       <path d="M32 66 Q88 76 154 44" fill="none" stroke="url(#${uid}or)" stroke-width="5.5" stroke-linecap="round" opacity="0.9"/>
-       <polygon points="24,68 33,64 38,73 29,77" fill="#181c28" stroke="${c(2, 0.7)}" stroke-width="1"/>
-       <polygon points="48,30 55,27 58,34 50,36" fill="#181c28" stroke="${c(3, 0.6)}" stroke-width="0.9"/>
-       <polygon points="132,76 140,73 143,80 135,83" fill="#181c28" stroke="${c(4, 0.6)}" stroke-width="0.9"/>`,
     );
   }
   if (name === "image") {

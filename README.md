@@ -38,8 +38,8 @@ monitor, in a browser, or on a TV.
 - **Music analysis, not just loudness.** Mel spectrum, kicks and onsets,
   melody (vocal) pitch, chords and major/minor mood, tempo, beats and bars,
   section changes, build-ups and drops.
-- **14 GLSL scenes**, from a classic spectrum to a ray-traced black hole and a
-  flight along the rings of a gas giant. Parameter sliders with an "auto" mode
+- **10 GLSL scenes**, from a classic spectrum to wet paint, northern lights and
+  marbled smoke. Parameter sliders with an "auto" mode
   that lets a value follow the character of the music.
 - **OKLab palettes**: 14 presets, manual editing, automatic selection by sound
   and gentle hue adaptation.
@@ -53,7 +53,6 @@ monitor, in a browser, or on a TV.
 >
 > - Tested on Windows only. Audio capture relies on WASAPI, so other systems are not supported yet.
 > - TV mode has not been tested on real TVs yet.
-> - The Orbit scene still needs optimization and may run slowly on weaker GPUs.
 > - The interface is in Russian. Scene names below are given in English with the on-screen Russian name alongside.
 
 ## Gallery
@@ -61,18 +60,13 @@ monitor, in a browser, or on a TV.
 <table>
   <tr>
     <td><img src="docs/screenshots/paint.jpg" alt=""><br><sub><b>Paint</b>: thick wet paint with relief</sub></td>
-    <td><img src="docs/screenshots/orbit.jpg" alt=""><br><sub><b>Orbit</b>: flying along the rings of a gas giant</sub></td>
-    <td><img src="docs/screenshots/space.jpg" alt=""><br><sub><b>Space</b>: a ray-traced black hole</sub></td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/glass.jpg" alt=""><br><sub><b>Stained glass</b>: the pattern flows on section changes</sub></td>
-    <td><img src="docs/screenshots/landscape.jpg" alt=""><br><sub><b>Landscape</b>: flying over the spectrum, synthwave</sub></td>
     <td><img src="docs/screenshots/aurora.jpg" alt=""><br><sub><b>Aurora</b>: northern lights over a forest lake</sub></td>
+    <td><img src="docs/screenshots/ether.jpg" alt=""><br><sub><b>Ether</b>: silky marbled smoke</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/ether.jpg" alt=""><br><sub><b>Ether</b>: silky marbled smoke</sub></td>
     <td><img src="docs/screenshots/ripples.jpg" alt=""><br><sub><b>Ripples</b>: beats drop stones into water</sub></td>
     <td><img src="docs/screenshots/harp.jpg" alt=""><br><sub><b>Harp</b>: strings and a comet of the voice</sub></td>
+    <td><img src="docs/screenshots/spectrum.jpg" alt=""><br><sub><b>Spectrum</b>: bars with falling peaks and a reflection</sub></td>
   </tr>
 </table>
 
@@ -139,15 +133,11 @@ Settings are saved to `settings.json` next to the program.
 | Nebula (Туманность) | a spectrum ring pulled into a vortex of trails |
 | Paint (Краски) | thick wet paint with relief and highlights |
 | Swarm (Рой) | 65 thousand particles in a vortex field, bursting on kicks |
-| Landscape (Ландшафт) | flying over the spectrum of the last few seconds, synthwave |
 | Aurora (Аврора) | volumetric northern lights over a forest lake, a calm scene |
 | Ink (Чернила) | smoky ink veils from beats and a melody quill; has a "light water" mode |
 | Ether (Эфир) | silky marbled smoke (suminagashi) around a breathing spectrum outline |
-| Stained glass (Витраж) | a full-screen glass kaleidoscope; the pattern flows on section changes |
 | Harp (Арфа) | glowing strings vibrate with the music while a comet of the voice flies along them |
 | Ripples (Рябь) | water seen from above: beats drop stones, rings and glints |
-| Space (Космос) | a ray-traced black hole: a disk made of spectrum history, a nebula, jets on drops |
-| Orbit (Орбита) | flying along the rings of a gas giant through an asteroid field; heavy, still being optimized |
 | Image (Изображение) | your picture as a living poster: accent colors flash on beats, waves along contours |
 | Spectrum (Спектр) | spectrum bars with falling peaks, a glossy reflection and a center mode |
 
