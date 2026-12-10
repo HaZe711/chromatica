@@ -12,7 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.resolve(process.argv[2] || path.join(root, 'cache', 'scene-check'));
 await mkdir(output, { recursive: true });
 const catalog = JSON.parse(execFileSync(path.join(root, '.venv', 'Scripts', 'python.exe'), ['-c',
-  'import json; from chromatica.server import list_scenes; from chromatica.palette import PRESETS, Palette; print(json.dumps([dict(s, **Palette.from_colors(PRESETS[s["palette"]]).to_dict()) for s in list_scenes()]))'
+  'import json; from chromatica.server import list_scenes; from chromatica.palette import PRESETS, Palette; print(json.dumps([dict(s, **Palette.from_colors(s.get("own_palettes", {}).get(s["palette"]) or PRESETS[s["palette"]]).to_dict()) for s in list_scenes()]))'
 ], { cwd: root, encoding: 'utf8' }));
 const imageTestFolder = await mkdtemp(path.join(tmpdir(), 'chromatica-images-'));
 const imageServer = spawn(path.join(root,'.venv','Scripts','python.exe'), ['-u',path.join(root,'tools','image_fixture_server.py'),imageTestFolder], {windowsHide:true,stdio:['ignore','pipe','inherit']});
