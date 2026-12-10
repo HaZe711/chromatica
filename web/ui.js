@@ -13,6 +13,8 @@ const ICONS = {
   fs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>',
   fsExit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>',
   close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.4s-7.4-4.7-9.2-9.2C1.6 8.2 3.3 5 6.6 5c2 0 3.6 1.1 5.4 3.1C13.8 6.1 15.4 5 17.4 5c3.3 0 5 3.2 3.8 6.2-1.8 4.5-9.2 9.2-9.2 9.2z"/></svg>',
+  dislike: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3"/><path d="M17 13l-3.4 6.6a1.5 1.5 0 0 1-2.8-.7V14H5.3a2 2 0 0 1-2-2.4l1.2-6.6A2.2 2.2 0 0 1 6.7 3H17v10z"/></svg>',
 };
 
 const INTERVALS = [30, 60, 120, 300, 600];
@@ -178,6 +180,8 @@ export function createScreenUI({
   // Расставляем SVG-иконки
   $("btn-prev").innerHTML = ICONS.prev;
   $("btn-next").innerHTML = ICONS.next;
+  $("btn-like").innerHTML = ICONS.heart;
+  $("btn-dislike").innerHTML = ICONS.dislike;
   $("btn-tune").innerHTML = ICONS.tune;
   $("btn-images").innerHTML = ICONS.images;
   $("btn-tv").innerHTML = ICONS.tv;
@@ -189,6 +193,11 @@ export function createScreenUI({
   const meterBars = [...meter.querySelectorAll("i")];
   const toast = $("scene-toast");
   const toastTitle = $("scene-toast-title");
+  const tasteToast = $("taste-toast");
+  const tasteToastText = $("taste-toast-text");
+  const tasteToastUndo = $("taste-toast-undo");
+  const likeBtn = $("btn-like");
+  const dislikeBtn = $("btn-dislike");
   const panels = {
     scenes: { el: $("panel-scenes"), btn: $("btn-scenes") },
     palette: { el: $("panel-palette"), btn: $("btn-palette") },
@@ -199,11 +208,73 @@ export function createScreenUI({
 
   let activePanel = null;
   let toastTimer = 0;
+  let tasteToastTimer = 0;
+  let tastePopTimer = 0;
+  let lastUndoId = 0;
   let presetColors = new Map();
   let sceneList = [];
   let currentSceneName = "";
   let gridSignature = "";
   let screenState = { mode: "off", interval: 120 };
+
+  function updateTasteTooltips() {
+    const autoOn = screenState.mode !== "off";
+    likeBtn.title = autoOn
+      ? "Нравится — запомнить сцену и цвета для такой музыки (L)"
+      : "Нравится — запомнить эти цвета для такой музыки (L)";
+    dislikeBtn.title = autoOn
+      ? "Не подходит — сменить сцену и запомнить на будущее (X)"
+      : "Не подходит — сменить палитру и запомнить на будущее (X)";
+  }
+
+  function pulseTasteButton(sign) {
+    likeBtn.classList.remove("pop");
+    dislikeBtn.classList.remove("pop");
+    const target = sign > 0 ? likeBtn : sign < 0 ? dislikeBtn : null;
+    if (!target) return;
+    void target.offsetWidth;
+    target.classList.add("pop");
+    clearTimeout(tastePopTimer);
+    tastePopTimer = setTimeout(() => target.classList.remove("pop"), 850);
+  }
+
+  function hideTasteToast() {
+    tasteToast.classList.remove("show");
+    clearTimeout(tasteToastTimer);
+    tasteToastTimer = setTimeout(() => {
+      if (!tasteToast.classList.contains("show")) tasteToast.hidden = true;
+    }, 300);
+  }
+
+  function scheduleTasteToastHide(ms = 4600) {
+    clearTimeout(tasteToastTimer);
+    tasteToastTimer = setTimeout(hideTasteToast, ms);
+  }
+
+  function showTasteFeedback(msg) {
+    if (!msg?.message) return;
+    if (msg.ok && msg.sign) pulseTasteButton(msg.sign);
+    lastUndoId = msg.can_undo ? (msg.undo_id || 0) : 0;
+    tasteToastText.textContent = msg.message;
+    tasteToastUndo.hidden = !msg.can_undo;
+    tasteToast.classList.toggle("like", !!msg.ok && msg.sign > 0);
+    tasteToast.classList.toggle("dislike", !!msg.ok && msg.sign < 0);
+    tasteToast.classList.toggle("error", !msg.ok);
+    tasteToast.classList.toggle("above-panel", activePanel !== null && activePanel !== "tune");
+    tasteToast.classList.toggle("low", activePanel === null && dock.classList.contains("hidden"));
+    tasteToast.hidden = false;
+    requestAnimationFrame(() => tasteToast.classList.add("show"));
+    scheduleTasteToastHide(msg.can_undo ? 4800 : 2600);
+  }
+
+  tasteToast.addEventListener("mouseenter", () => clearTimeout(tasteToastTimer));
+  tasteToast.addEventListener("mouseleave", () => scheduleTasteToastHide(2200));
+  tasteToastUndo.onclick = () => {
+    if (!lastUndoId) return;
+    send({ type: "taste_undo", id: lastUndoId });
+    lastUndoId = 0;
+    hideTasteToast();
+  };
 
   function openPanel(name) {
     const next = activePanel === name ? null : name;
@@ -213,6 +284,7 @@ export function createScreenUI({
       btn.classList.toggle("active", on);
     }
     activePanel = next;
+    tasteToast.classList.toggle("above-panel", activePanel !== null && activePanel !== "tune");
     if (next === "palette") paletteUI.draw();
     if (next === "images") refreshImages();
   }
@@ -223,6 +295,8 @@ export function createScreenUI({
 
   $("btn-prev").onclick = () => onStepScene(-1);
   $("btn-next").onclick = () => onStepScene(1);
+  likeBtn.onclick = () => send({ type: "taste_react", sign: 1 });
+  dislikeBtn.onclick = () => send({ type: "taste_react", sign: -1 });
   $("btn-scenes").onclick = () => openPanel("scenes");
   $("btn-palette").onclick = () => openPanel("palette");
   $("btn-tune").onclick = () => openPanel("tune");
@@ -320,6 +394,7 @@ export function createScreenUI({
     autoInterval.value = String(nearest);
     autoInterval.hidden = screenState.mode !== "timer";
     $("auto-dot").hidden = screenState.mode === "off";
+    updateTasteTooltips();
   }
 
   // ---------- Коллекция изображений ----------
@@ -470,10 +545,12 @@ export function createScreenUI({
     get hasOpenPanel() { return activePanel !== null; },
     isPointerInside() {
       if (dock.matches(":hover") || dock.contains(document.activeElement)) return true;
+      if (!tasteToast.hidden && tasteToast.matches(":hover")) return true;
       if (!activePanel) return false;
       const el = panels[activePanel].el;
       return el.matches(":hover") || el.contains(document.activeElement);
     },
+    showTasteFeedback,
     openPanel,
     closePanels,
     setScenes(list) {

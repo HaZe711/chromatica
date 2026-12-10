@@ -123,6 +123,40 @@ html, body {
   max-width: 100%;
 }
 
+.taste-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.taste-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, transform 0.14s;
+}
+.taste-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+.taste-btn:active { transform: scale(0.97); }
+.taste-btn.like.pop {
+  background: rgba(255, 92, 130, 0.22);
+  border-color: rgba(255, 92, 130, 0.55);
+  color: #ff8aa6;
+}
+.taste-btn.like.pop svg path { fill: currentColor; }
+.taste-btn.dislike.pop {
+  background: rgba(255, 159, 104, 0.2);
+  border-color: rgba(255, 159, 104, 0.5);
+  color: #ffb88c;
+}
+
 .tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -330,3 +364,35 @@ html, body {
 }
 .pal-name { font-size: 13.5px; font-weight: 540; }
 .pal-bar { height: 10px; border-radius: 999px; }
+
+.remote-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  padding: 9px 12px 9px 15px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(14, 17, 26, 0.92);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+  z-index: 20;
+}
+.remote-toast[hidden] { display: none; }
+.remote-toast.error { border-color: rgba(255, 118, 134, 0.45); color: #ffb2bc; }
+.remote-toast-undo {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+}
+.remote-toast-undo[hidden] { display: none; }

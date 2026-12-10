@@ -355,6 +355,7 @@ def create_app(services: Services) -> web.Application:
     frame_loop = FrameLoop(services.engine, palettes, hub, fps=services.fps)
     remote_clients: set[web.WebSocketResponse] = set()  # пульты не считаются экранами
     scene_params = load_scene_params(settings.get("scene_params"))
+    taste_undo_scene: dict[int, str] = {}  # undo_id → прошлая сцена, если 👎 переключил сцену
 
     def params_message(scene_name: str, reset: bool = False) -> dict:
         entry = scene_params.get(scene_name) or {"values": {}, "auto": {}}
@@ -405,6 +406,8 @@ def create_app(services: Services) -> web.Application:
         kind = str(command.get("type", ""))
         if kind.startswith("palette_") or kind == "scene_palette":
             handle_palette(kind, command)
+        elif kind.startswith("taste_"):
+            handle_taste(kind, command)
         elif kind.startswith("screen_"):
             handle_screen(kind, command)
         elif kind in ("scene_params", "scene_params_reset"):
@@ -490,6 +493,63 @@ def create_app(services: Services) -> web.Application:
                 sync_scene_palette(scene_name, str(command.get("name", "")))
             else:
                 palettes.set_scene_palette(str(command["name"]))
+
+    def handle_taste(kind: str, command: dict) -> None:
+        if kind == "taste_react":
+            sign = -1 if int(command.get("sign", 1)) < 0 else 1
+            scene_auto = screen.mode != "off"
+            prev_scene = screen.current
+            res = palettes.react(sign, scene_auto=scene_auto)
+            if res["ok"] and res["switch_scene"]:
+                screen.next_scene()
+                if screen.current and screen.current != prev_scene:
+                    taste_undo_scene.clear()
+                    if prev_scene:
+                        taste_undo_scene[res["undo_id"]] = prev_scene
+                    sync_scene_palette(screen.current)
+                    hub.send(screen.state())
+            elif res["ok"]:
+                taste_undo_scene.clear()
+            hub.send({
+                "type": "taste_feedback",
+                "ok": res["ok"],
+                "sign": res["sign"],
+                "message": res["message"],
+                "undo_id": res["undo_id"],
+                "can_undo": bool(res["ok"] and res["undo_id"]),
+            })
+        elif kind == "taste_undo":
+            undo_id = int(command.get("id", 0))
+            prev_scene = (
+                taste_undo_scene.pop(undo_id, None)
+                if undo_id
+                else (next(iter(taste_undo_scene.values()), None) if taste_undo_scene else None)
+            )
+            if prev_scene and screen.show(prev_scene):
+                sync_scene_palette(prev_scene)
+                hub.send(screen.state())
+            ok, message = palettes.undo_taste(undo_id)
+            taste_undo_scene.clear()
+            hub.send({
+                "type": "taste_feedback",
+                "ok": ok,
+                "sign": 0,
+                "message": message,
+                "undo_id": 0,
+                "can_undo": False,
+            })
+        elif kind == "taste_clear":
+            scope = "all" if command.get("scope") == "all" else "scene"
+            palettes.clear_taste(scope)
+            taste_undo_scene.clear()
+            hub.send({
+                "type": "taste_feedback",
+                "ok": True,
+                "sign": 0,
+                "message": "Память вкуса очищена",
+                "undo_id": 0,
+                "can_undo": False,
+            })
 
     def handle_screen(kind: str, command: dict) -> None:
         if kind in ("screen_scene", "screen_report"):

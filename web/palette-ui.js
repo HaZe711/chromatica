@@ -99,8 +99,8 @@ const MARKUP = `
   </div>
   <div class="pal-why"></div>
   <div class="pal-actions">
-    <button type="button" class="pal-learn" title="Запомнить характер последних ~15 секунд музыки как пример для текущей палитры">Подходит к этой музыке</button>
-    <button type="button" class="pal-forget"></button>
+    <span class="pal-taste-stat" title="Сохранённые реакции ♡ и 👎 для текущей сцены"></span>
+    <button type="button" class="pal-forget" hidden>Сбросить вкус</button>
     <span class="pal-spacer"></span>
     <button type="button" class="pal-save">+ Своя палитра</button>
     <button type="button" class="pal-reset">Сбросить</button>
@@ -326,16 +326,35 @@ export function createPaletteUI(root, send) {
     const dice = $(".pal-dice");
     dice.title = free ? "Сгенерировать свежую вариацию под текущую музыку" : "Подобрать случайную гармонию из 6 цветов";
 
-    if (free) {
-      const tasteCount = p.taste_count || 0;
-      $(".pal-learn").textContent = "Эти цвета подходят к музыке";
-      $(".pal-forget").textContent = `Забыть вкус (${tasteCount})`;
-      $(".pal-forget").hidden = !tasteCount;
+    const likes = p.taste_likes ?? 0;
+    const dislikes = p.taste_dislikes ?? 0;
+    const sceneTaste = likes + dislikes;
+    const totalTaste = p.taste_total ?? sceneTaste;
+    const stat = $(".pal-taste-stat");
+    if (sceneTaste > 0) {
+      stat.innerHTML =
+        `Вкус: <span class="pal-taste-like">♥ ${likes}</span>` +
+        `<span class="pal-taste-sep">·</span>` +
+        `<span class="pal-taste-dis">− ${dislikes}</span>`;
+      stat.classList.add("has-data");
+    } else if (totalTaste > 0) {
+      stat.textContent = `Вкус: ${totalTaste} на других сценах`;
+      stat.classList.remove("has-data");
     } else {
-      const examples = p.examples[p.current] || 0;
-      $(".pal-learn").textContent = `«${p.current}» подходит к этой музыке`;
-      $(".pal-forget").textContent = `Забыть примеры (${examples})`;
-      $(".pal-forget").hidden = !examples;
+      stat.textContent = "Вкус: жмите ♥ на панели";
+      stat.classList.remove("has-data");
+    }
+    const forgetBtn = $(".pal-forget");
+    if (sceneTaste > 0) {
+      forgetBtn.textContent = "Сбросить вкус";
+      forgetBtn.title = "Очистить сохранённые реакции ♡ и 👎 для текущей сцены";
+      forgetBtn.hidden = false;
+    } else if (totalTaste > 0) {
+      forgetBtn.textContent = `Сбросить всё (${totalTaste})`;
+      forgetBtn.title = "Очистить всю память вкуса для всех сцен";
+      forgetBtn.hidden = false;
+    } else {
+      forgetBtn.hidden = true;
     }
 
     if (noteTimer) return;
@@ -371,7 +390,6 @@ export function createPaletteUI(root, send) {
   });
   $(".pal-reset").onclick = () => send({ type: "palette_reset" });
   $(".pal-reset-cands").onclick = () => send({ type: "palette_reset_candidates" });
-  $(".pal-learn").onclick = () => send({ type: "palette_learn" });
   $(".pal-dice").onclick = () => {
     if (state?.mode === FREE) {
       send({ type: "palette_regenerate" });
@@ -382,9 +400,10 @@ export function createPaletteUI(root, send) {
   };
   $(".pal-forget").onclick = () => {
     if (!state) return;
-    const isFree = state.mode === FREE;
-    const label = isFree ? "все вкусовые примеры для этой сцены" : `все примеры для «${state.current}»`;
-    if (confirm(`Забыть ${label}?`)) send({ type: "palette_forget", name: isFree ? FREE : state.current });
+    const sceneTaste = (state.taste_likes ?? 0) + (state.taste_dislikes ?? 0);
+    const scope = sceneTaste > 0 ? "scene" : "all";
+    const label = scope === "scene" ? "память вкуса для этой сцены" : "всю память вкуса для всех сцен";
+    if (confirm(`Очистить ${label}?`)) send({ type: "taste_clear", scope });
   };
   $(".pal-delete").onclick = () => {
     if (state && confirm(`Удалить пресет «${state.preset}»?`)) send({ type: "palette_delete", name: state.preset });

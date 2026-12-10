@@ -260,3 +260,75 @@ def test_scene_params_validation_and_screen_count(tmp_path):
             await screen_ws.close()
 
     asyncio.run(scenario())
+
+
+def test_ws_taste_react_dislike_option_b_and_undo(tmp_path):
+    """WebSocket: ♡/👎 меняют палитру при выключенной автосмене, сцену при включённой, и откатываются через taste_undo."""
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from chromatica.analysis.features import Features
+    from chromatica.engine import Engine, SilentSource
+    from chromatica.palette import FREE, PaletteManager
+    from chromatica.server import Hub, Services, create_app, list_scenes
+
+    async def next_of(ws, kind):
+        for _ in range(30):
+            msg = await ws.receive_json(timeout=2.0)
+            if msg.get("type") == kind:
+                return msg
+        raise AssertionError(kind)
+
+    async def scenario():
+        settings = Settings(tmp_path / "settings.json")
+        hub = Hub()
+        palettes = PaletteManager(settings.palette)
+        app = create_app(Services(Engine(SilentSource()), palettes, hub, settings, {}, fps=60.0))
+        scenes = list_scenes()
+        first_scene = scenes[0]["name"]
+
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect("/ws")
+            await next_of(ws, "screen")
+            await ws.send_json({"type": "screen_scene", "name": first_scene})
+            await next_of(ws, "screen")
+            await ws.send_json({"type": "palette_select", "name": FREE})
+
+            # Прогреваем 3 секунды звука в менеджере, чтобы taste_react имел историю.
+            f = Features.silent(64)
+            f.level = 0.6
+            f.energy = 0.4
+            f.brightness = 0.5
+            for _ in range(90):
+                palettes.update(f, 1 / 30)
+
+            # 1. Автосмена выключена: 👎 меняет палитру, оставляя сцену; undo откатывает.
+            before_cols = palettes.base_colors().copy()
+            await ws.send_json({"type": "taste_react", "sign": -1})
+            fb = await next_of(ws, "taste_feedback")
+            assert fb["ok"] and fb["can_undo"] and fb["sign"] == -1
+            assert not (palettes.base_colors() == before_cols).all()
+
+            await ws.send_json({"type": "taste_undo", "id": fb["undo_id"]})
+            fb_undo = await next_of(ws, "taste_feedback")
+            assert fb_undo["ok"] and not fb_undo["can_undo"]
+            assert palettes.taste_examples == []
+
+            # 2. Автосмена включена (Вариант Б): 👎 сразу переключает сцену, а undo возвращает прошлую сцену!
+            await ws.send_json({"type": "screen_auto", "mode": "timer"})
+            await next_of(ws, "screen")
+            await ws.send_json({"type": "taste_react", "sign": -1})
+            scr_next = await next_of(ws, "screen")
+            fb_scene = await next_of(ws, "taste_feedback")
+            assert fb_scene["ok"] and fb_scene["can_undo"]
+            assert scr_next["current"] != first_scene
+            assert palettes.taste_examples[-1]["scene_auto"] is True
+
+            await ws.send_json({"type": "taste_undo", "id": fb_scene["undo_id"]})
+            scr_back = await next_of(ws, "screen")
+            assert scr_back["current"] == first_scene
+            assert palettes.taste_examples == []
+
+            await ws.close()
+
+    asyncio.run(scenario())
+

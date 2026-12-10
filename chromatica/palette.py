@@ -23,7 +23,11 @@ from chromatica.palette_gen import (
     from_oklab,
     generate_palette,
     infer_scene_spec,
+    oklab_palette_distance,
     parse_free_palette,
+    prune_conflicting_taste,
+    scene_taste_score,
+    taste_preset_delta,
     to_oklab,
 )
 
@@ -453,7 +457,8 @@ class PaletteManager:
     GAPLESS_BPM_HOLD = 4.0  # столько секунд устойчивого нового темпа → склейка нового трека без паузы
     GAPLESS_MOOD_JUMP = 0.50  # резкий скачок характера на сильной границе → новый трек без паузы
     LEARN_WINDOW = 15.0  # «подходит к этой музыке» — среднее за столько секунд звучания
-    LEARN_MIN = 5.0  # меньше этого звука — пример не запоминаем
+    LEARN_MIN = 5.0  # меньше этого звука — пример не запоминаем (legacy learn)
+    REACT_MIN = 1.5  # минимальный отрезок звука для мгновенного ♡ / 👎 на нижней панели
     MOOD_SAMPLE = 0.5  # как часто записываем характер музыки, секунд
     REASONS = {
         "start": "по текущей музыке",
@@ -558,6 +563,8 @@ class PaletteManager:
         self._free_variation = 0
         self._last_chord_hue = 0.0
         self.taste_examples: list[dict] = _clean_taste_examples(saved.get("taste_examples"))
+        self._taste_seq = 0
+        self._last_taste_undo: dict | None = None
 
         examples = saved.get("examples", {})
         self.examples: dict[str, list[list[float]]] = {
@@ -646,6 +653,11 @@ class PaletteManager:
     def state(self) -> dict:
         with self._lock:
             active = self.active_candidates()
+            scene_taste = [ex for ex in self.taste_examples if not self.scene_name or ex.get("scene") == self.scene_name]
+            taste_likes = sum(1 for ex in scene_taste if int(ex.get("sign", 1)) > 0)
+            taste_dislikes = len(scene_taste) - taste_likes
+            taste_likes_total = sum(1 for ex in self.taste_examples if int(ex.get("sign", 1)) > 0)
+            taste_dislikes_total = len(self.taste_examples) - taste_likes_total
             return {
                 "mode": self.mode,
                 "preset": self.preset,
@@ -665,8 +677,12 @@ class PaletteManager:
                 "auto_candidates": active,
                 "auto_reason": self.auto_reason,
                 "free_reason": self.free_reason,
-                "taste_count": sum(1 for ex in self.taste_examples if not self.scene_name or ex.get("scene") == self.scene_name),
+                "taste_count": len(scene_taste),
+                "taste_likes": taste_likes,
+                "taste_dislikes": taste_dislikes,
                 "taste_total": len(self.taste_examples),
+                "taste_likes_total": taste_likes_total,
+                "taste_dislikes_total": taste_dislikes_total,
                 "scene_free_spec": {
                     "style": self.scene_free_spec.style,
                     "light": [round(x, 2) for x in self.scene_free_spec.light],
@@ -677,7 +693,7 @@ class PaletteManager:
                 "mood_labels": list(MOOD_LABELS),
                 "ranking": [
                     [name, round(distance, 2)]
-                    for distance, name in rank_presets(self._anchors(active), self.mood)[:3]
+                    for distance, name in self._rank_with_taste(active, self.mood)[:3]
                 ],
                 "examples": {name: len(points) for name, points in self.examples.items() if points},
                 "current": self._current_name(),
@@ -886,48 +902,168 @@ class PaletteManager:
                 self._auto_needs_pick = True
         self._changed()
 
-    def learn(self) -> tuple[bool, str]:
-        """«Эта палитра подходит к этой музыке»: запоминает отпечаток последних секунд
-        звучания, сцену и сами 6 цветов (для калибратора свободного режима), а для
-        именованной палитры — ещё и пример для автовыбора пресетов."""
+    def react(self, sign: int, *, scene_auto: bool = False, min_seconds: float | None = None) -> dict:
+        """Единая реакция «Нравится» (+1) / «Не подходит» (-1).
+
+        Запоминает 6D-отпечаток музыки, сцену, 6 цветов, пресет и контекст автосмены сцен,
+        гасит противоречивые старые примеры того же отрывка/цветов, сохраняет снимок для «Отменить»,
+        а на дизлайк сразу уводит палитру (или просит сервер сменить сцену при автосмене).
+        """
+        sign = -1 if int(sign) < 0 else 1
+        needed = self.REACT_MIN if min_seconds is None else float(min_seconds)
         with self._lock:
             history = list(self._mood_history)
             taste_hist = list(self._taste_history)
-            if len(history) * self.MOOD_SAMPLE < self.LEARN_MIN:
-                return False, "Мало звука: дайте музыке поиграть хотя бы 5 секунд"
+            if len(history) * self.MOOD_SAMPLE < needed:
+                sec = int(round(needed))
+                msg = (
+                    f"Мало звука: дайте музыке поиграть хотя бы {sec} секунд"
+                    if sec >= 5
+                    else "Сейчас тишина — включите музыку, чтобы запомнить вкус"
+                )
+                return {"ok": False, "sign": sign, "message": msg, "undo_id": 0, "switch_scene": False}
 
-            # 1. Вкусовой калибратор: запоминает отпечаток (6D), сцену и сами цвета.
             if taste_hist:
                 fp = [round(float(x), 3) for x in np.mean(taste_hist, axis=0)]
             else:
                 m4 = [round(float(x), 3) for x in np.mean(history, axis=0)]
                 fp = [*m4, 0.5, 0.5]
+
+            self._taste_seq += 1
+            undo_id = self._taste_seq
+            self._last_taste_undo = {
+                "id": undo_id,
+                "taste_examples": [dict(ex) for ex in self.taste_examples],
+                "examples": {k: [list(pt) for pt in pts] for k, pts in self.examples.items()},
+                "scene_candidates": {k: list(v) for k, v in self.scene_candidates.items()},
+                "mode": self.mode,
+                "preset": self.preset,
+                "colors": self.colors.copy(),
+                "modified": self.modified,
+                "auto_current": self.auto_current,
+                "auto_reason": self.auto_reason,
+                "free_colors": self.free_colors.copy(),
+                "free_reason": self.free_reason,
+                "free_variation": self._free_variation,
+                "free_chapter_colors": {k: v.copy() for k, v in self._free_chapter_colors.items()},
+                "section_palettes": dict(self._section_palettes),
+            }
+
+            prev_colors = self.base_colors().copy()
+            cur_colors = _rounded(prev_colors)
+            cur_preset = "" if self.mode == FREE else self._current_name()
+
+            self.taste_examples = prune_conflicting_taste(
+                self.taste_examples, sign=sign, scene=self.scene_name, features=fp, colors=cur_colors,
+            )
             self.taste_examples.append({
+                "sign": sign,
                 "scene": self.scene_name,
                 "features": fp,
-                "colors": _rounded(self.base_colors()),
+                "colors": cur_colors,
+                "preset": cur_preset,
+                "scene_auto": bool(scene_auto),
             })
             del self.taste_examples[:-MAX_TASTE_EXAMPLES]
-            scene_taste_count = sum(
-                1 for ex in self.taste_examples if not self.scene_name or ex.get("scene") == self.scene_name
-            )
 
-            # 2. В свободном режиме название пресета не привязываем — только вкусовой пример.
-            if self.mode == FREE:
-                msg = f"Запомнил эти цвета для такой музыки (примеров вкуса: {scene_taste_count})"
+            switch_scene = False
+            if sign > 0:
+                if self.mode != FREE:
+                    example = [round(float(x), 3) for x in np.mean(history, axis=0)]
+                    points = self.examples.setdefault(cur_preset, [])
+                    points.append(example)
+                    del points[:-MAX_EXAMPLES]
+                    if self.scene_name:
+                        pool = self.active_candidates()
+                        if cur_preset not in pool:
+                            self.scene_candidates[self.scene_name] = [*pool, cur_preset]
+                if scene_auto:
+                    msg = "Запомнил сцену и цвета для такой музыки"
+                elif self.mode == FREE:
+                    msg = "Запомнил эти цвета для такой музыки"
+                else:
+                    msg = f"Запомнил «{cur_preset}» для такой музыки"
             else:
-                name = self._current_name()
-                example = [round(float(x), 3) for x in np.mean(history, axis=0)]
-                points = self.examples.setdefault(name, [])
-                points.append(example)
-                del points[:-MAX_EXAMPLES]
-                if self.scene_name:
-                    pool = self.active_candidates()
-                    if name not in pool:
-                        self.scene_candidates[self.scene_name] = [*pool, name]
-                msg = f"Запомнил: «{name}» подходит к такой музыке (примеров: {len(points)})"
+                if scene_auto:
+                    switch_scene = True
+                    msg = "Сменил сцену и запомнил на будущее"
+                elif self.mode == FREE:
+                    self._free_generate_current(
+                        "подобрал другие цвета (по вкусу)", self.TRANSITION, chapter=self._cs_chapter, variation=0,
+                    )
+                    if oklab_palette_distance(self.free_colors, prev_colors) < 0.22:
+                        self._free_variation += 1
+                        self._free_generate_current(
+                            "подобрал другие цвета (по вкусу)", self.TRANSITION,
+                            chapter=self._cs_chapter, variation=self._free_variation,
+                        )
+                    msg = "Подобрал другие цвета и запомнил"
+                elif self.mode == AUTO:
+                    ranked = self._rank_with_taste(self.active_candidates(), self.mood, np.asarray(fp, np.float64))
+                    alt = next((name for _d, name in ranked if name != self.auto_current), None)
+                    if alt is not None:
+                        self._apply_auto_choice(alt, "другой вариант (по вкусу)", self.TRANSITION, chapter=self._cs_chapter)
+                        msg = f"Переключил на «{alt}» и запомнил"
+                    else:
+                        msg = "Запомнил, что эти цвета не подходят"
+                else:
+                    pool = [n for n in self.active_candidates() if n != cur_preset]
+                    if not pool:
+                        pool = [n for n in PRESETS if n != cur_preset]
+                    ranked = self._rank_with_taste(pool, self.mood, np.asarray(fp, np.float64)) if pool else []
+                    alt = ranked[0][1] if ranked else None
+                    if alt is not None:
+                        self.mode = "preset"
+                        self.preset = alt
+                        self.colors = np.asarray(self._preset_colors(alt), np.float32)
+                        self.modified = False
+                        self._transition = self.TRANSITION
+                        msg = f"Сменил на «{alt}» и запомнил"
+                    else:
+                        msg = "Запомнил, что эти цвета не подходят"
         self._changed()
-        return True, msg
+        return {"ok": True, "sign": sign, "message": msg, "undo_id": undo_id, "switch_scene": switch_scene}
+
+    def undo_taste(self, undo_id: int = 0) -> tuple[bool, str]:
+        """Отменяет последнюю реакцию ♡ / 👎 (восстанавливая память вкуса и предыдущую палитру)."""
+        with self._lock:
+            snap = self._last_taste_undo
+            if snap is None or (undo_id and snap["id"] != undo_id):
+                return False, "Нечего отменять"
+            self.taste_examples = [dict(ex) for ex in snap["taste_examples"]]
+            self.examples = {k: [list(pt) for pt in pts] for k, pts in snap["examples"].items()}
+            self.scene_candidates = {k: list(v) for k, v in snap["scene_candidates"].items()}
+            self.mode = snap["mode"]
+            self.preset = snap["preset"]
+            self.colors = snap["colors"].copy()
+            self.modified = snap["modified"]
+            self.auto_current = snap["auto_current"]
+            self.auto_reason = snap["auto_reason"]
+            self.free_colors = snap["free_colors"].copy()
+            self.free_reason = snap["free_reason"]
+            self._free_variation = snap["free_variation"]
+            self._free_chapter_colors = {k: v.copy() for k, v in snap["free_chapter_colors"].items()}
+            self._section_palettes = dict(snap["section_palettes"])
+            self._transition = self.TRANSITION
+            self._last_taste_undo = None
+        self._changed()
+        return True, "Реакция отменена"
+
+    def clear_taste(self, scope: str = "scene") -> None:
+        """Очищает память вкуса для текущей сцены или полностью."""
+        with self._lock:
+            if scope == "all" or not self.scene_name:
+                self.taste_examples.clear()
+                self.examples.clear()
+            else:
+                self.taste_examples = [ex for ex in self.taste_examples if ex.get("scene") != self.scene_name]
+            self._last_taste_undo = None
+        self._changed()
+
+    def learn(self) -> tuple[bool, str]:
+        """Совместимый алиас для положительной оценки ♡ («Подходит к этой музыке»)."""
+        res = self.react(1, scene_auto=False, min_seconds=self.LEARN_MIN)
+        return bool(res["ok"]), str(res["message"])
 
     def forget(self, name: str) -> None:
         with self._lock:
@@ -938,6 +1074,7 @@ class PaletteManager:
                     self.taste_examples.clear()
             else:
                 self.examples.pop(name, None)
+            self._last_taste_undo = None
         self._changed()
 
     def _rebuild_scene_free_spec(self) -> None:
@@ -1225,7 +1362,7 @@ class PaletteManager:
     def _pick_chapter_palette(self, f: Features, chapter: int, is_return: bool) -> tuple[str | None, str]:
         """Выбирает палитру для главы колорскрипта: возврат знакомой или контраст новой."""
         active = self.active_candidates()
-        ranked = rank_presets(self._anchors(active), mood_vector(f))
+        ranked = self._rank_with_taste(active, mood_vector(f))
         best_dist, best = ranked[0]
         letter = _chapter_letter(chapter)
 
@@ -1601,7 +1738,7 @@ class PaletteManager:
     def _auto_switch(
         self, f: Features, reason: str, margin: float, force: bool = False, transition: float | None = None,
     ) -> bool:
-        ranked = rank_presets(self._anchors(self.active_candidates()), mood_vector(f))
+        ranked = self._rank_with_taste(self.active_candidates(), mood_vector(f))
         best_distance, best = ranked[0]
         if not force:
             if best == self.auto_current:
@@ -1614,6 +1751,24 @@ class PaletteManager:
         )
 
     # ----- внутреннее -----
+
+    def _current_fingerprint(self, mood: np.ndarray | None = None) -> np.ndarray:
+        m = self.mood if mood is None else np.asarray(mood, np.float64)
+        p = self._portrait
+        return np.array([m[0], m[1], m[2], m[3], 0.5 + p.valence, p.pitch_h if p.pitch_w > 0.1 else 0.5], np.float64)
+
+    def _rank_with_taste(self, names, mood: np.ndarray, fp: np.ndarray | None = None) -> list[tuple[float, str]]:
+        """Ранжирует пресеты по характеру музыки с учётом лайков и дизлайков TasteProfile."""
+        base = rank_presets(self._anchors(names), mood)
+        if not self.taste_examples:
+            return base
+        vec = self._current_fingerprint(mood) if fp is None else fp
+        adjusted = []
+        for dist, name in base:
+            delta = taste_preset_delta(name, self._preset_colors(name), vec, self.scene_name, self.taste_examples)
+            adjusted.append((max(0.0, dist + delta), name))
+        adjusted.sort(key=lambda item: item[0])
+        return adjusted
 
     def _anchors(self, names) -> dict[str, list]:
         """Примеры для каждого пресета: встроенный профиль (или догадка по цветам)
@@ -1718,7 +1873,17 @@ def _clean_taste_examples(raw) -> list[dict]:
             continue
         if not all(np.isfinite(fp)) or not _valid(cols):
             continue
-        result.append({"scene": scene, "features": fp, "colors": _rounded(cols)})
+        sign = -1 if int(item.get("sign", 1)) < 0 else 1
+        preset = item.get("preset", "")
+        entry = {
+            "sign": sign,
+            "scene": scene,
+            "features": fp,
+            "colors": _rounded(cols),
+            "preset": preset if isinstance(preset, str) else "",
+            "scene_auto": bool(item.get("scene_auto", False)),
+        }
+        result.append(entry)
     return result[-MAX_TASTE_EXAMPLES:]
 
 

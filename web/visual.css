@@ -99,6 +99,76 @@ button, select, input { font: inherit; color: inherit; }
   opacity: 0.85;
 }
 
+/* ---------- Тост реакции вкуса (♡ / 👎) ---------- */
+
+.taste-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 78px;
+  transform: translate(-50%, 8px);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100vw - 28px);
+  padding: 7px 10px 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(12, 14, 22, 0.82);
+  backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s var(--ease), transform 0.28s var(--ease), bottom 0.35s var(--ease);
+  z-index: 35;
+}
+.taste-toast[hidden] { display: none; }
+.taste-toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.taste-toast.low { bottom: 28px; }
+.taste-toast.above-panel {
+  top: 20px;
+  bottom: auto;
+  transform: translate(-50%, -8px);
+}
+.taste-toast.above-panel.show { transform: translate(-50%, 0); }
+.taste-toast.error {
+  border-color: rgba(255, 118, 134, 0.42);
+  color: #ffb2bc;
+}
+.taste-toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+  flex-shrink: 0;
+}
+.taste-toast.like .taste-toast-dot {
+  background: #ff5c82;
+  box-shadow: 0 0 10px rgba(255, 92, 130, 0.85);
+}
+.taste-toast.dislike .taste-toast-dot {
+  background: #ff9f68;
+  box-shadow: 0 0 10px rgba(255, 159, 104, 0.75);
+}
+.taste-toast-undo {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s;
+}
+.taste-toast-undo:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+.taste-toast-undo[hidden] { display: none; }
+
 /* ---------- Нижний плавающий док ---------- */
 
 .dock {
@@ -150,10 +220,45 @@ button, select, input { font: inherit; color: inherit; }
   transform: scaleY(0.22) !important;
 }
 
-.dock-nav, .dock-actions {
+.dock-nav, .dock-actions, .dock-taste {
   display: flex;
   align-items: center;
   gap: 3px;
+}
+
+.dock-like:hover {
+  color: #ff7a99;
+  background: rgba(255, 92, 130, 0.13);
+}
+.dock-like.pop {
+  color: #ff5c82;
+  background: rgba(255, 92, 130, 0.22);
+  border-color: rgba(255, 92, 130, 0.5);
+  animation: taste-heart-pop 0.48s var(--ease);
+}
+.dock-like.pop svg path { fill: currentColor; }
+
+.dock-dislike:hover {
+  color: #ffad7d;
+  background: rgba(255, 159, 104, 0.12);
+}
+.dock-dislike.pop {
+  color: #ff9f68;
+  background: rgba(255, 159, 104, 0.2);
+  border-color: rgba(255, 159, 104, 0.45);
+  animation: taste-dip-pop 0.38s var(--ease);
+}
+
+@keyframes taste-heart-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.24); }
+  70% { transform: scale(0.95); }
+  100% { transform: scale(1); }
+}
+@keyframes taste-dip-pop {
+  0% { transform: scale(1) translateY(0); }
+  40% { transform: scale(0.92) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
 }
 
 .dock-sep {

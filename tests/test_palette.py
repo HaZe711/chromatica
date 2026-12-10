@@ -758,3 +758,76 @@ def test_free_mode_chapters_recall_regenerate_and_taste_calibrator():
     restored.forget(FREE)
     assert restored.taste_examples == []
 
+
+def test_taste_profile_dislike_repels_free_and_auto_and_resolves_conflicts_with_undo():
+    from chromatica.palette import AUTO
+    from chromatica.palette_gen import oklab_palette_distance, scene_taste_score
+
+    manager = PaletteManager()
+    manager.set_scene_palette(
+        "Краски", scene="paint",
+        free_spec={"style": "pigment", "light": [0.14, 0.92], "chroma": [0.05, 0.17]},
+    )
+    manager.select(FREE)
+    calm = dict(energy=0.25, punch=0.15, density=0.25, brightness=0.35)
+    for i in range(int(6 * 30)):
+        f = _part_frame(beat=i // 15, part_start=0, section=0, **calm)
+        f.harmony = Harmony(chord="Am", mood=0.2, key_confidence=0.9)
+        manager.update(f, 1 / 30)
+
+    # 1. Дизлайк в FREE мгновенно уводит палитру прочь от не понравившихся цветов.
+    disliked_cols = manager.base_colors().copy()
+    res = manager.react(-1, scene_auto=False)
+    assert res["ok"] and not res["switch_scene"] and res["undo_id"] > 0
+    new_cols = manager.base_colors().copy()
+    assert oklab_palette_distance(disliked_cols, new_cols) > 0.22
+    assert manager.state()["taste_dislikes"] == 1
+    assert manager.state()["taste_likes"] == 0
+
+    # Генерация на похожей музыке впредь обходит зону отталкивания дизлайка.
+    regen_cols, _ = generate_palette(
+        energy=0.25, punch=0.15, density=0.25, brightness=0.35, valence=-0.3,
+        pitch_h=0.5, pitch_w=0.0, chord_hue=0.25, spec=manager.scene_free_spec,
+        taste_examples=manager.taste_examples, scene_name="paint",
+    )
+    assert oklab_palette_distance(disliked_cols, regen_cols) > 0.18
+
+    # 2. Undo полностью возвращает прежние цвета и память вкуса.
+    ok, _ = manager.undo_taste(res["undo_id"])
+    assert ok
+    assert np.allclose(manager.base_colors(), disliked_cols, atol=1e-4)
+    assert manager.taste_examples == []
+
+    # 3. Конфликт вкусов: лайк, затем дизлайк похожих цветов на той же музыке гасит старый лайк.
+    res_like = manager.react(1, scene_auto=False)
+    assert res_like["ok"] and manager.state()["taste_likes"] == 1
+    res_dis = manager.react(-1, scene_auto=False)
+    assert res_dis["ok"]
+    assert manager.state()["taste_likes"] == 0
+    assert manager.state()["taste_dislikes"] == 1
+
+    # 4. Дизлайк без автосмены сцен не штрафует рейтинг сцены, а с автосменой — штрафует.
+    fp = np.array([0.25, 0.15, 0.25, 0.35, 0.2, 0.5], np.float64)
+    assert scene_taste_score("paint", fp, manager.taste_examples) == 0.0
+    res_auto_dis = manager.react(-1, scene_auto=True)
+    assert res_auto_dis["ok"] and res_auto_dis["switch_scene"]
+    assert scene_taste_score("paint", fp, manager.taste_examples) < -0.4
+
+    # 5. В AUTO дизлайк сразу переключает на другой пресет и штрафует дизлайкнутый в рейтинге.
+    manager.clear_taste("all")
+    manager.select(AUTO)
+    for i in range(int(6 * 30)):
+        f = _part_frame(beat=i // 15, part_start=0, section=0, **calm)
+        f.harmony = Harmony(chord="Am", mood=0.2, key_confidence=0.9)
+        manager.update(f, 1 / 30)
+    first_auto = manager.auto_current
+    res_auto = manager.react(-1, scene_auto=False)
+    assert res_auto["ok"] and manager.auto_current != first_auto
+    # Сброс и сохранение через settings сохраняют знак и контекст.
+    restored = PaletteManager(manager.to_settings())
+    assert restored.taste_examples[-1]["sign"] == -1
+    assert restored.taste_examples[-1]["preset"] == first_auto
+    restored.clear_taste("all")
+    assert restored.taste_examples == []
+
+

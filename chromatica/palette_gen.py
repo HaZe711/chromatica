@@ -286,7 +286,16 @@ def guard_color(
 
 TASTE_WEIGHTS = np.array([1.0, 0.9, 0.75, 0.9, 0.85, 0.55], np.float64)
 TASTE_SIGMA = 0.34  # радиус влияния примера по схожести отрывка
-MAX_TASTE_EXAMPLES = 60
+MAX_TASTE_EXAMPLES = 90
+
+
+def oklab_palette_distance(colors_a, colors_b) -> float:
+    """Перцептивное расстояние между двумя 6-цветными палитрами в OKLab (0..1, без привязки к порядку)."""
+    la = to_oklab(np.asarray(colors_a, np.float64))
+    lb = to_oklab(np.asarray(colors_b, np.float64))
+    d = np.linalg.norm(la[:, None, :] - lb[None, :, :], axis=-1)
+    chamfer = 0.5 * (float(d.min(axis=1).mean()) + float(d.min(axis=0).mean()))
+    return float(np.clip(chamfer / 0.45, 0.0, 1.0))
 
 
 @dataclass(slots=True)
@@ -298,6 +307,7 @@ class TasteTarget:
     pull_lc: float = 0.0  # 0..0.75 — сила притяжения светлоты/насыщенности (только своя сцена)
     mean_l: float = 0.55
     mean_c: float = 0.12
+    dislikes: tuple[tuple[float, float], ...] = ()  # ((hue_deg, weight), ...) — локальные зоны отталкивания
 
 
 def _circ_mean_deg(angles_deg: list[float], weights: list[float]) -> float:
@@ -341,16 +351,18 @@ def summarize_palette_oklab(colors) -> tuple[float, float, float, float, float]:
 
 
 def taste_pull(fingerprint: np.ndarray, scene_name: str, examples: list[dict]) -> TasteTarget:
-    """Вычисляет локальное притяжение к запомненным примерам вкуса для данного отрывка и сцены."""
+    """Вычисляет поле вкуса для отрывка и сцены: притяжение лайков и зоны отталкивания дизлайков."""
     if not examples:
         return TasteTarget()
     fp = np.asarray(fingerprint, np.float64)
     hues, hue_w = [], []
     accents, spreads = [], []
     lc_w, l_vals, c_vals = [], [], []
+    dislikes: list[tuple[float, float]] = []
     two_s2 = 2.0 * TASTE_SIGMA * TASTE_SIGMA
+    n = max(1, len(examples) - 1)
 
-    for ex in examples:
+    for idx, ex in enumerate(examples):
         ex_fp = ex.get("features")
         ex_cols = ex.get("colors")
         if not isinstance(ex_fp, list) or len(ex_fp) != len(TASTE_WEIGHTS):
@@ -362,26 +374,35 @@ def taste_pull(fingerprint: np.ndarray, scene_name: str, examples: list[dict]) -
         w_music = float(np.exp(-dist2 / two_s2))
         if w_music < 0.05:
             continue
+        recency = 0.78 + 0.22 * (idx / n)
+        w_eff = w_music * recency
         same_scene = bool(scene_name) and ex.get("scene") == scene_name
-        w_h = w_music * (1.0 if same_scene else 0.25)
+        sign = -1 if int(ex.get("sign", 1)) < 0 else 1
         primary, accent_d, spread, mean_l, mean_c = summarize_palette_oklab(ex_cols)
+
+        if sign < 0:
+            w_dis = w_eff * (1.0 if same_scene else 0.30)
+            dislikes.append((primary, w_dis))
+            continue
+
+        w_h = w_eff * (1.0 if same_scene else 0.25)
         hues.append(primary)
         hue_w.append(w_h)
         accents.append(accent_d)
         spreads.append(spread)
         if same_scene:
-            lc_w.append(w_music)
+            lc_w.append(w_eff)
             l_vals.append(mean_l)
             c_vals.append(mean_c)
 
-    if not hue_w:
-        return TasteTarget()
-
-    total_h = float(sum(hue_w))
-    pull_h = float(0.85 * (1.0 - np.exp(-total_h * 0.9)))
-    target_hue = _circ_mean_deg(hues, hue_w)
-    target_accent = float(np.average(accents, weights=hue_w))
-    target_spread = float(np.average(spreads, weights=hue_w))
+    if hue_w:
+        total_h = float(sum(hue_w))
+        pull_h = float(0.85 * (1.0 - np.exp(-total_h * 0.9)))
+        target_hue = _circ_mean_deg(hues, hue_w)
+        target_accent = float(np.average(accents, weights=hue_w))
+        target_spread = float(np.average(spreads, weights=hue_w))
+    else:
+        pull_h, target_hue, target_accent, target_spread = 0.0, 0.0, 0.0, 60.0
 
     if lc_w:
         total_lc = float(sum(lc_w))
@@ -399,7 +420,108 @@ def taste_pull(fingerprint: np.ndarray, scene_name: str, examples: list[dict]) -
         pull_lc=pull_lc,
         mean_l=target_l,
         mean_c=target_c,
+        dislikes=tuple(dislikes),
     )
+
+
+def taste_preset_delta(
+    preset_name: str, preset_colors, fingerprint: np.ndarray, scene_name: str, examples: list[dict],
+) -> float:
+    """Поправка к дистанции пресета в AUTO: отрицательная — бонус лайков, положительная — штраф дизлайков."""
+    if not examples:
+        return 0.0
+    fp = np.asarray(fingerprint, np.float64)
+    two_s2 = 2.0 * TASTE_SIGMA * TASTE_SIGMA
+    n = max(1, len(examples) - 1)
+    like_s = 0.0
+    dislike_s = 0.0
+
+    for idx, ex in enumerate(examples):
+        ex_fp = ex.get("features")
+        ex_cols = ex.get("colors")
+        if not isinstance(ex_fp, list) or len(ex_fp) != len(TASTE_WEIGHTS):
+            continue
+        if not isinstance(ex_cols, list) or len(ex_cols) != N_COLORS:
+            continue
+        diff = fp - np.asarray(ex_fp, np.float64)
+        dist2 = float((TASTE_WEIGHTS * diff * diff).sum())
+        w_music = float(np.exp(-dist2 / two_s2))
+        if w_music < 0.06:
+            continue
+        recency = 0.78 + 0.22 * (idx / n)
+        same_scene = bool(scene_name) and ex.get("scene") == scene_name
+        sign = -1 if int(ex.get("sign", 1)) < 0 else 1
+        exact = bool(ex.get("preset")) and ex.get("preset") == preset_name
+        if exact:
+            match = 1.0
+        else:
+            pal_d = oklab_palette_distance(preset_colors, ex_cols)
+            match = max(0.0, 1.0 - pal_d / 0.45) * 0.72
+        if match <= 0.01:
+            continue
+        if sign > 0:
+            like_s += w_music * recency * (1.0 if same_scene else 0.35) * match
+        else:
+            dislike_s += w_music * recency * (1.0 if same_scene else 0.45) * match
+
+    bonus = 0.18 * (1.0 - float(np.exp(-like_s * 0.9))) if like_s > 0.0 else 0.0
+    penalty = 0.42 * (1.0 - float(np.exp(-dislike_s * 1.15))) if dislike_s > 0.0 else 0.0
+    return float(penalty - bonus)
+
+
+def scene_taste_score(scene_name: str, fingerprint: np.ndarray, examples: list[dict]) -> float:
+    """Вкусовой рейтинг сцены для отрывка (-1..+1): полный вес при автосмене, слабый при ручных кликах."""
+    if not examples or not scene_name:
+        return 0.0
+    fp = np.asarray(fingerprint, np.float64)
+    two_s2 = 2.0 * TASTE_SIGMA * TASTE_SIGMA
+    n = max(1, len(examples) - 1)
+    score = 0.0
+    for idx, ex in enumerate(examples):
+        if ex.get("scene") != scene_name:
+            continue
+        ex_fp = ex.get("features")
+        if not isinstance(ex_fp, list) or len(ex_fp) != len(TASTE_WEIGHTS):
+            continue
+        diff = fp - np.asarray(ex_fp, np.float64)
+        dist2 = float((TASTE_WEIGHTS * diff * diff).sum())
+        w_music = float(np.exp(-dist2 / two_s2))
+        if w_music < 0.06:
+            continue
+        recency = 0.78 + 0.22 * (idx / n)
+        sign = -1 if int(ex.get("sign", 1)) < 0 else 1
+        auto_ctx = bool(ex.get("scene_auto", False))
+        # Без автосмены клик — про палитру, а не про сцену: дизлайк не штрафует сцену, лайк даёт лишь слабый намёк.
+        ctx_w = 1.0 if auto_ctx else (0.10 if sign > 0 else 0.0)
+        score += sign * w_music * recency * ctx_w
+    return float(np.tanh(score * 0.85))
+
+
+def prune_conflicting_taste(
+    examples: list[dict], *, sign: int, scene: str, features: list[float], colors,
+) -> list[dict]:
+    """Гасит старые примеры противоположного знака на похожей музыке и цветах (когда вкус изменился)."""
+    if not examples:
+        return []
+    fp = np.asarray(features, np.float64)
+    kept: list[dict] = []
+    for ex in examples:
+        ex_sign = -1 if int(ex.get("sign", 1)) < 0 else 1
+        if ex_sign == sign:
+            kept.append(ex)
+            continue
+        ex_fp = ex.get("features")
+        ex_cols = ex.get("colors")
+        if not isinstance(ex_fp, list) or len(ex_fp) != len(TASTE_WEIGHTS) or not isinstance(ex_cols, list):
+            kept.append(ex)
+            continue
+        same_scene = (not scene) or (ex.get("scene") == scene)
+        diff = fp - np.asarray(ex_fp, np.float64)
+        dist2 = float((TASTE_WEIGHTS * diff * diff).sum())
+        if same_scene and dist2 < 0.20 and oklab_palette_distance(colors, ex_cols) < 0.28:
+            continue
+        kept.append(ex)
+    return kept
 
 
 # ---------- синтез 6-цветной палитры ----------
@@ -498,18 +620,42 @@ def generate_palette(
     else:
         h0 = (center_hue + tonal_offset) % 360.0
 
-    # 2. Вкусовой калибратор (локальное притяжение на похожей музыке).
+    # 2. Вкусовой профиль: притяжение к лайкам и обход зон отталкивания дизлайков.
     fp = np.array([energy, punch, density, brightness, 0.5 + valence, pitch_h if pitch_w > 0.1 else 0.5], np.float64)
     taste = taste_pull(fp, scene_name, taste_examples or [])
-    if taste.pull_hue > 0.0:
-        # При явном клике 🎲 ослабляем притяжение, чтобы пользователь мог исследовать варианты.
-        eff_pull = taste.pull_hue * (0.35 if variation > 0 else 1.0)
-        if chapter > 0 and home_hue is not None:
-            # На новых главах оставляем половину свободы ради контраста между куплетом и припевом.
-            eff_pull *= 0.45
-        h0 = (h0 + _ang_diff_deg(taste.hue_deg, h0) * eff_pull) % 360.0
+    eff_pull = taste.pull_hue * (0.35 if variation > 0 else 1.0)
+    if chapter > 0 and home_hue is not None:
+        # На новых главах оставляем половину свободы ради контраста между куплетом и припевом.
+        eff_pull *= 0.45
 
-    h0 = project_hue_to_sector(h0, spec.hues)
+    if taste.dislikes:
+        # Оценка кандидатов по кругу в OKLab: близко к музыке + тянется к лайкам − избегает дизлайков и болота.
+        h_base = project_hue_to_sector(h0, spec.hues)
+        candidates = [h_base] + [(h_base + k * 20.0) % 360.0 for k in range(1, 18)]
+        if eff_pull > 0.05:
+            candidates.append(taste.hue_deg)
+        music_w = 1.05 if (chapter > 0 and home_hue is not None) else (0.95 if variation > 0 else 0.85)
+        best_h, best_score = h_base, -1e9
+        for raw_h in candidates:
+            hc = project_hue_to_sector(raw_h, spec.hues)
+            m_fit = float(np.cos(np.deg2rad(_ang_diff_deg(hc, h_base))))
+            like_b = 0.0
+            if eff_pull > 0.0:
+                like_b = eff_pull * 1.15 * float(np.exp(-(_ang_diff_deg(hc, taste.hue_deg) / 48.0) ** 2))
+            dis_sum = sum(
+                dw * float(np.exp(-(_ang_diff_deg(hc, dh) / 42.0) ** 2))
+                for dh, dw in taste.dislikes
+            )
+            dis_pen = 1.85 * (1.0 - float(np.exp(-dis_sum * 1.15))) if dis_sum > 0.0 else 0.0
+            swamp_pen = 0.35 if 94.0 <= hc <= 134.0 else 0.0
+            sc = music_w * m_fit + like_b - dis_pen - swamp_pen
+            if sc > best_score:
+                best_score, best_h = sc, hc
+        h0 = best_h
+    else:
+        if eff_pull > 0.0:
+            h0 = (h0 + _ang_diff_deg(taste.hue_deg, h0) * eff_pull) % 360.0
+        h0 = project_hue_to_sector(h0, spec.hues)
 
     # 3. Выбор схемы гармонии по плотности/панчу (и ширине гармонии из вкуса).
     drama = 0.55 * punch + 0.45 * density

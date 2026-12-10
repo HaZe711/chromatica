@@ -197,8 +197,42 @@ function renderPalettes() {
 
 // ---------- кнопки ----------
 
+let remoteToastTimer = 0;
+let remotePopTimer = 0;
+let remoteUndoId = 0;
+
+function showRemoteToast(msg) {
+  if (!msg?.message) return;
+  if (msg.ok && msg.sign) {
+    const like = $("btn-like"), dis = $("btn-dislike");
+    like.classList.remove("pop");
+    dis.classList.remove("pop");
+    const target = msg.sign > 0 ? like : dis;
+    target.classList.add("pop");
+    clearTimeout(remotePopTimer);
+    remotePopTimer = setTimeout(() => target.classList.remove("pop"), 800);
+  }
+  const toast = $("remote-toast");
+  const undoBtn = $("remote-toast-undo");
+  remoteUndoId = msg.can_undo ? (msg.undo_id || 0) : 0;
+  $("remote-toast-text").textContent = msg.message;
+  undoBtn.hidden = !msg.can_undo;
+  toast.classList.toggle("error", !msg.ok);
+  toast.hidden = false;
+  clearTimeout(remoteToastTimer);
+  remoteToastTimer = setTimeout(() => { toast.hidden = true; }, msg.can_undo ? 4800 : 2500);
+}
+
 $("btn-prev").onclick = () => send({ type: "screen_prev" });
 $("btn-next").onclick = () => send({ type: "screen_next" });
+$("btn-like").onclick = () => send({ type: "taste_react", sign: 1 });
+$("btn-dislike").onclick = () => send({ type: "taste_react", sign: -1 });
+$("remote-toast-undo").onclick = () => {
+  if (!remoteUndoId) return;
+  send({ type: "taste_undo", id: remoteUndoId });
+  remoteUndoId = 0;
+  $("remote-toast").hidden = true;
+};
 $("auto-mode").querySelectorAll("button").forEach((btn) => {
   btn.onclick = () => send({ type: "screen_auto", mode: btn.dataset.mode });
 });
@@ -226,6 +260,10 @@ function connect() {
     const msg = JSON.parse(event.data);
     if (msg.type === "clients") {
       $("clients-badge").textContent = screensLabel(Math.max(0, Number(msg.count) || 0));
+      return;
+    }
+    if (msg.type === "taste_feedback") {
+      showRemoteToast(msg);
       return;
     }
     if (msg.type === "palette" && msg.colors) {

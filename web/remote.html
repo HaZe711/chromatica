@@ -32,6 +32,17 @@
       <button type="button" id="btn-next" class="nav-btn" aria-label="Следующая сцена">›</button>
     </div>
 
+    <div class="taste-bar" role="group" aria-label="Оценка сочетания">
+      <button type="button" id="btn-like" class="taste-btn like">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20.4s-7.4-4.7-9.2-9.2C1.6 8.2 3.3 5 6.6 5c2 0 3.6 1.1 5.4 3.1C13.8 6.1 15.4 5 17.4 5c3.3 0 5 3.2 3.8 6.2-1.8 4.5-9.2 9.2-9.2 9.2z"/></svg>
+        <span>Нравится</span>
+      </button>
+      <button type="button" id="btn-dislike" class="taste-btn dislike">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3"/><path d="M17 13l-3.4 6.6a1.5 1.5 0 0 1-2.8-.7V14H5.3a2 2 0 0 1-2-2.4l1.2-6.6A2.2 2.2 0 0 1 6.7 3H17v10z"/></svg>
+        <span>Не подходит</span>
+      </button>
+    </div>
+
     <nav class="tabs" role="tablist">
       <button type="button" class="tab active" data-tab="scenes" role="tab">Сцены</button>
       <button type="button" class="tab" data-tab="params" role="tab">Параметры</button>
@@ -85,6 +96,11 @@
       <div id="palette-list" class="palette-list"></div>
     </section>
   </main>
+
+  <div id="remote-toast" class="remote-toast" role="status" aria-live="polite" hidden>
+    <span id="remote-toast-text"></span>
+    <button type="button" id="remote-toast-undo" class="remote-toast-undo" hidden>Отменить</button>
+  </div>
 
   <script type="module" src="/static/remote.js"></script>
 </body>

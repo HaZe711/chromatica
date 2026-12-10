@@ -760,6 +760,7 @@ function connect() {
     if (message.type === "scene_params") return applyRemoteParams(message);
     if (message.type === "palette") setPalette(message.lut, message.colors);
     if (message.type === "palette_state") screenUI.setPaletteState(message);
+    if (message.type === "taste_feedback") return screenUI.showTasteFeedback?.(message);
     if (paletteUI.handle(message)) return;
     if (message.type === "screen") {
       screenUI.setScreenState(message);
@@ -1431,12 +1432,13 @@ function toggleFullscreen() {
 window.addEventListener("mousemove", showHud);
 window.addEventListener("keydown", (event) => {
   if (event.target.closest?.("input, select, textarea")) return;  // стрелки двигают ползунок, а не сцену
-  // event.code — физическая клавиша + поддержка кнопок пульта Smart TV (D-Pad / Channel / Media).
-  if (event.code === "ArrowRight" || event.key === "ChannelUp" || event.key === "MediaTrackNext") {
+  // event.code — физическая клавиша + поддержка кнопок пульта Smart TV (D-Pad / Channel).
+  // Медиа-клавиши треков (MediaTrackNext/Previous) не перехватываем, чтобы не мешать плееру.
+  if (event.code === "ArrowRight" || event.key === "ChannelUp") {
     loadScene(scenes.index + 1);
     return;
   }
-  if (event.code === "ArrowLeft" || event.key === "ChannelDown" || event.key === "MediaTrackPrevious") {
+  if (event.code === "ArrowLeft" || event.key === "ChannelDown") {
     loadScene(scenes.index - 1);
     return;
   }
@@ -1461,6 +1463,12 @@ window.addEventListener("keydown", (event) => {
   } else if (event.code === "KeyV") {
     setCleanMode(false);
     screenUI.openPanel("tv");
+  } else if (event.code === "KeyL") {
+    send({ type: "taste_react", sign: 1 });
+    return;
+  } else if (event.code === "KeyX") {
+    send({ type: "taste_react", sign: -1 });
+    return;
   } else if (event.code === "Space" || (hudDisabled && event.code === "Enter")) {
     event.preventDefault();
     if (screenUI.hasOpenPanel) screenUI.closePanels();

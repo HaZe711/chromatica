@@ -19,6 +19,13 @@
     <span class="scene-toast-bar"></span>
   </div>
 
+  <!-- Мягкий тост обратной связи по вкусу (♡ / 👎) с кнопкой «Отменить» -->
+  <div id="taste-toast" class="taste-toast" role="status" aria-live="polite" hidden>
+    <span id="taste-toast-dot" class="taste-toast-dot" aria-hidden="true"></span>
+    <span id="taste-toast-text"></span>
+    <button type="button" id="taste-toast-undo" class="taste-toast-undo" hidden>Отменить</button>
+  </div>
+
   <!-- Выдвижные стеклянные панели -->
   <section id="panel-scenes" class="glass-panel panel-center" hidden aria-label="Сцены">
     <div class="panel-head">
@@ -69,7 +76,7 @@
       <div id="stats" class="stats"></div>
       <div id="audio-device" class="stats-sub"></div>
       <div class="keys-hint">
-        <kbd>←</kbd><kbd>→</kbd> сцены · <kbd>F</kbd> экран · <kbd>H</kbd> скрыть · <kbd>V</kbd> ТВ · <kbd>Space</kbd> меню
+        <kbd>←</kbd><kbd>→</kbd> сцены · <kbd>L</kbd><kbd>X</kbd> вкус · <kbd>F</kbd> экран · <kbd>H</kbd> скрыть · <kbd>V</kbd> ТВ · <kbd>Space</kbd> меню
       </div>
     </div>
   </aside>
@@ -200,6 +207,13 @@
         <span class="chevron" aria-hidden="true"></span>
       </button>
       <button type="button" id="btn-next" class="dock-icon" title="Следующая сцена (→)" aria-label="Следующая сцена"></button>
+    </div>
+
+    <span class="dock-sep" aria-hidden="true"></span>
+
+    <div class="dock-taste" role="group" aria-label="Оценка сочетания">
+      <button type="button" id="btn-like" class="dock-icon dock-like" title="Нравится — запомнить эти цвета для такой музыки (L)" aria-label="Нравится"></button>
+      <button type="button" id="btn-dislike" class="dock-icon dock-dislike" title="Не подходит — сменить палитру и запомнить на будущее (X)" aria-label="Не подходит"></button>
     </div>
 
     <span class="dock-sep" aria-hidden="true"></span>
