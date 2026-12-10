@@ -115,7 +115,66 @@ ADAPT_AXES = ("light", "warmth", "saturation")
 FULL_ADAPT = {axis: 1.0 for axis in ADAPT_AXES}
 
 
-def adapt(colors: np.ndarray, f: Features, weights: dict | None = None) -> np.ndarray:
+@dataclass(slots=True)
+class MusicalPortrait:
+    """Музыкальный портрет части трека (для относительного грейдинга глав)."""
+
+    energy: float = 0.0
+    brightness: float = 0.5
+    valence: float = 0.0  # -0.5 минор … +0.5 мажор (с учётом key_confidence)
+    pitch_h: float = 0.5  # 0..1 высота мелодии
+    pitch_w: float = 0.0  # 0..1 уверенность наличия мелодии
+
+
+def portrait_from_features(f: Features) -> MusicalPortrait:
+    sure = float(np.clip(f.harmony.key_confidence / 0.4, 0.0, 1.0))
+    valence = (float(np.clip(f.harmony.mood, 0.0, 1.0)) - 0.5) * sure
+    has_pitch = f.pitch.hz > 0.0 and f.pitch.confidence >= 0.25 and f.pitch.melody >= 0.3
+    return MusicalPortrait(
+        energy=float(np.clip(f.energy, 0.0, 1.0)),
+        brightness=float(np.clip(f.brightness, 0.0, 1.0)),
+        valence=valence,
+        pitch_h=f.pitch.height if has_pitch else 0.5,
+        pitch_w=float(np.clip(f.pitch.melody * f.pitch.confidence, 0.0, 1.0)) if has_pitch else 0.0,
+    )
+
+
+def compute_chapter_grade(
+    current: MusicalPortrait, home: MusicalPortrait, chapter: int,
+) -> tuple[float, float, float]:
+    """Сдвиг (светлота, теплота, насыщенность) главы относительно домашней части A.
+
+    Опирается на то, как изменилась музыка: выше/мажорнее/энергичнее — светлее,
+    теплее и сочнее; тише/минорнее/ниже — прохладнее и глубже. Если музыкальные
+    оси почти совпали (сменилась лишь аранжировка), даёт мягкий контраст по температуре.
+    """
+    if chapter <= 0:
+        return (0.0, 0.0, 0.0)
+    d_energy = float(np.clip(current.energy - home.energy, -1.0, 1.0))
+    d_val = float(np.clip(current.valence - home.valence, -1.0, 1.0))
+    d_bright = float(np.clip(current.brightness - home.brightness, -1.0, 1.0))
+    pitch_trust = min(current.pitch_w, home.pitch_w)
+    d_pitch = float(np.clip(current.pitch_h - home.pitch_h, -1.0, 1.0)) * pitch_trust
+
+    grade_l = float(np.clip(0.20 * d_val + 0.14 * d_pitch + 0.10 * d_bright + 0.06 * d_energy, -0.10, 0.12))
+    grade_w = float(np.clip(0.85 * d_val + 0.40 * d_energy + 0.30 * d_bright, -0.45, 0.45))
+    grade_s = float(np.clip(0.32 * d_energy + 0.14 * d_val, -0.18, 0.22))
+
+    # Если часть отличается лишь фактурой/ритмом (оси почти равны A),
+    # добавляем деликатный чередующийся контраст температуры, чтобы главы читались.
+    if abs(grade_w) < 0.12 and abs(grade_l) < 0.03:
+        sign = 1.0 if (chapter % 2 == 1) else -1.0
+        grade_w += sign * 0.18
+        grade_l += sign * 0.025
+    return (grade_l, grade_w, grade_s)
+
+
+def adapt(
+    colors: np.ndarray,
+    f: Features,
+    weights: dict | None = None,
+    chapter_grade: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> np.ndarray:
     """Подстраивает палитру под настроение музыки (обоснование — docs/research).
 
     Цвет связан с музыкой через эмоцию, у которой две оси:
@@ -130,6 +189,8 @@ def adapt(colors: np.ndarray, f: Features, weights: dict | None = None) -> np.nd
 
     weights — сила каждой оси для сцены 0..1 (`// adapt:` в файле сцены):
     light — светлота, warmth — теплота, saturation — насыщенность.
+    chapter_grade — устойчивый сдвиг главы (светлота, теплота, насыщенность)
+    относительно домашней части трека.
     """
     w = {**FULL_ADAPT, **(weights or {})}
     lab = to_oklab(colors)
@@ -139,10 +200,11 @@ def adapt(colors: np.ndarray, f: Features, weights: dict | None = None) -> np.nd
     valence = (float(np.clip(f.harmony.mood, 0.0, 1.0)) - 0.5) * sure  # -0.5 минор … 0.5 мажор
     timbre = float(np.clip(f.brightness, 0.0, 1.0)) - 0.5  # -0.5 гулко … 0.5 звонко
     breakdown = float(np.clip(f.dynamics.breakdown, 0.0, 1.0))
+    grade_l, grade_w, grade_s = chapter_grade
 
     # Насыщенность — возбуждение, светлота — приятность (Valdez & Mehrabian).
-    saturation = (0.75 + 0.5 * f.energy) * (1.0 + 0.3 * valence) * (1.0 - 0.35 * breakdown)
-    light = 1.0 + 0.2 * valence + 0.12 * timbre
+    saturation = (0.75 + 0.5 * f.energy) * (1.0 + 0.3 * valence) * (1.0 - 0.35 * breakdown) * (1.0 + grade_s)
+    light = 1.0 + 0.2 * valence + 0.12 * timbre + grade_l
     a = a * (1.0 + (saturation - 1.0) * w["saturation"])
     b = b * (1.0 + (saturation - 1.0) * w["saturation"])
     lightness = lightness * (1.0 + (light - 1.0) * w["light"])
@@ -150,7 +212,7 @@ def adapt(colors: np.ndarray, f: Features, weights: dict | None = None) -> np.nd
     # Теплота — сдвигом цветовой температуры, как баланс белого: вся палитра
     # уходит к янтарю или к синеве. Поворот оттенка по кругу вёл синий через
     # лиловый, а жёлтый — через болотно-зелёный.
-    warmth = (0.8 * valence + 0.3 * timbre) * w["warmth"]  # > 0: теплее
+    warmth = (0.8 * valence + 0.3 * timbre + grade_w) * w["warmth"]  # > 0: теплее
     a = a + warmth * 0.025
     b = b + warmth * 0.07
     adapted = np.stack([lightness, a, b], axis=1)
@@ -188,6 +250,19 @@ def palette_character(colors) -> tuple[float, float]:
     total = chroma.sum()
     warmth = float((chroma * np.cos(hue - WARM_HUE)).sum() / total) if total > 1e-6 else 0.0
     return warmth, float(chroma.mean())
+
+
+def palette_contrast(a_colors, b_colors) -> float:
+    """Визуальный контраст двух палитр в OKLab, 0..1 (0 — одинаковые, ~1 — тепло↔холод)."""
+    lab_a = to_oklab(np.asarray(a_colors, np.float64))
+    lab_b = to_oklab(np.asarray(b_colors, np.float64))
+    warm_a, chroma_a = palette_character(a_colors)
+    warm_b, chroma_b = palette_character(b_colors)
+    ab_diff = min(float(np.linalg.norm(lab_a[:, 1:].mean(axis=0) - lab_b[:, 1:].mean(axis=0))) / 0.16, 1.0)
+    warm_diff = abs(warm_a - warm_b) * 0.5
+    light_diff = min(abs(float(lab_a[:, 0].mean() - lab_b[:, 0].mean())) / 0.25, 1.0)
+    chroma_diff = min(abs(chroma_a - chroma_b) / 0.12, 1.0)
+    return float(np.clip(0.45 * ab_diff + 0.30 * warm_diff + 0.15 * light_diff + 0.10 * chroma_diff, 0.0, 1.0))
 
 
 # Характер музыки — точка в четырёх измерениях, каждое 0..1.
@@ -300,6 +375,46 @@ class ChangeDetector:
 # ---------- состояние ----------
 
 
+@dataclass
+class _ChapterInfo:
+    chapter: int
+    last_seen: float
+    mood: np.ndarray
+    grade: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+@dataclass
+class _PendingPart:
+    part_start: int
+    confidence: float
+    wait: float
+    settled: bool = False
+
+
+def _clamp_float(value: object, lo: float, hi: float, default: float) -> float:
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not np.isfinite(x):
+        return default
+    return float(min(max(x, lo), hi))
+
+
+def _chapter_letter(chapter: int) -> str:
+    if chapter < 0:
+        return ""
+    return chr(ord("A") + (chapter % 26))
+
+
+def _octave_bpm_diff(bpm: float, ref_bpm: float) -> float:
+    """Отличие темпа от опорного с учётом кратности 2× и 0.5× (ошибок октавы детектора)."""
+    if bpm <= 0.0 or ref_bpm <= 0.0:
+        return 0.0
+    ratio = bpm / ref_bpm
+    return min(abs(ratio - 1.0), abs(ratio - 2.0), abs(ratio - 0.5))
+
+
 class PaletteManager:
     """Текущая палитра и её настройки.
 
@@ -307,15 +422,39 @@ class PaletteManager:
     - откуда базовые цвета: пресет (возможно, изменённый вручную), палитра
       открытой сцены или автовыбор пресета по характеру музыки;
     - подстройка (adaptive): лёгкий сдвиг цветов внутри выбранной палитры.
+    Колорскрипт (colorscript) ведёт цвет по главам трека (PartTracker + защита от
+    склеек треков без паузы): в AUTO даёт контраст между соседними частями и
+    возвращает палитру знакомой части, а в фиксированном режиме (при adaptive=True)
+    делает деликатный грейдинг главы в рамках `// adapt:` сцены.
     Живая палитра плавно перетекает к целевой, так что любая смена — переход.
     """
 
-    TRANSITION = 1.2  # секунды
-    AUTO_DWELL = 20.0  # минимум секунд на одной палитре при автовыборе
+    TRANSITION = 1.2  # секунды (ручной выбор)
+    AUTO_SECTION_TRANSITION = 2.0  # секунды (плавный киношный переход между главами)
+    AUTO_DWELL = 20.0  # минимум секунд на одной палитре при автовыборе (как было)
+    AUTO_DWELL_CS = 18.0  # минимум секунд на одной палитре в колорскрипте
     AUTO_SETTLE = {"track": 6.0, "section": 4.0}  # ждём, пока медленные описатели догонят смену
+    AUTO_TRACK_SETTLE_CS = 4.0  # ожидание на новом треке в колорскрипте
+    START_SETTLE = 3.0  # секунд звука после тишины на старте перед первым подбором
     AUTO_MARGIN = 0.05  # насколько новый пресет должен быть ближе к музыке, чтобы сменить
     AUTO_DRIFT_CHECK = 30.0  # постепенные изменения проверяем раз в столько секунд
     AUTO_DRIFT_MARGIN = 0.12
+    PART_CONFIDENCE = 0.45  # порог уверенности PartTracker (отсекает мелкий шум)
+    PART_SETTLE_BEATS = 8  # долей до _resolve_last() в PartTracker (отсекает откаты и уточняет букву)
+    PART_SETTLE_MAX = 3.0  # максимум секунд ожидания уточнения границы
+    DEFER_WINDOW = 8.0  # если до окончания dwell осталось не больше столько секунд, откладываем смену
+    SECTION_TTL = 240.0  # секунд (~1 трек): дольше не звучавшая буква забывается (для склеек без пауз)
+    RECENT_WINDOW = 120.0  # окно «недавно использованных» палитр (для длинных миксов без пауз)
+    CHAPTER_TOLERANCE = 0.22  # допустимый отход от #1 по mood_distance ради контраста глав
+    RETURN_TOLERANCE = 0.24  # допустимый отход от #1 для возврата палитры знакомой части
+    RETURN_MOOD_LIMIT = 0.38  # если характер части ушёл дальше, буква считается новой (склейка трека)
+    CONTRAST_BONUS = 0.14  # вес визуального контраста в OKLab при выборе новой главы
+    REUSE_PENALTY = 0.08  # мягкий штраф палитрам, недавно занятым другими главами
+    GAPLESS_MIN_TRACK_AGE = 25.0  # раньше этого после старта трека не считаем смену новым треком
+    GAPLESS_CONFIDENCE = 0.65  # порог уверенности границы для эвристики нового трека без паузы
+    GAPLESS_BPM_JUMP = 0.12  # сдвиг темпа (с учётом октав 2×/0.5×) → новый трек без паузы
+    GAPLESS_BPM_HOLD = 4.0  # столько секунд устойчивого нового темпа → склейка нового трека без паузы
+    GAPLESS_MOOD_JUMP = 0.50  # резкий скачок характера на сильной границе → новый трек без паузы
     LEARN_WINDOW = 15.0  # «подходит к этой музыке» — среднее за столько секунд звучания
     LEARN_MIN = 5.0  # меньше этого звука — пример не запоминаем
     MOOD_SAMPLE = 0.5  # как часто записываем характер музыки, секунд
@@ -379,7 +518,36 @@ class PaletteManager:
         self._auto_pending: tuple[float, str] | None = None  # (сколько ещё ждать, причина)
         self._auto_drift_timer = 0.0
         self._auto_needs_pick = self.mode == AUTO
+        self._waiting_for_audio = False
+        self._auto_reconcile = False
         self._detector = ChangeDetector()
+
+        # Колорскрипт по главам трека и его настраиваемые параметры.
+        self.colorscript = bool(saved.get("colorscript", True))
+        self.cs_sensitivity = _clamp_float(saved.get("cs_sensitivity", 0.5), 0.0, 1.0, 0.5)
+        self.cs_dwell = _clamp_float(saved.get("cs_dwell", self.AUTO_DWELL_CS), 5.0, 60.0, self.AUTO_DWELL_CS)
+        self.cs_contrast = _clamp_float(saved.get("cs_contrast", 0.65), 0.0, 1.0, 0.65)
+        self._elapsed = 0.0
+        self._transition = self.TRANSITION
+        self._last_event_id = 0
+        self._sound_since = 0.0
+        self._silence_since = 0.0
+        self._track_started_at = 0.0
+        self._track_bpm = 0.0
+        self._bpm_jump_held = 0.0
+        self._track_mood: np.ndarray | None = None
+        self._portrait = MusicalPortrait()
+        self._home_portrait: MusicalPortrait | None = None
+        self._part_pending: _PendingPart | None = None
+        self._last_part_event_at = -1e9
+        self._section_chapters: dict[int, _ChapterInfo] = {}  # метка PartTracker → глава трека
+        self._section_palettes: dict[int, str] = {}  # номер главы → палитра (для текущей сцены)
+        self._palette_used_at: dict[str, float] = {}  # палитра → когда последний раз выбиралась
+        self._cs_chapter = 0
+        self._cs_grade: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._grade_since = 0.0
+        self._next_chapter = 1
+        self._deferred_chapter: tuple[int, bool] | None = None  # (глава, is_return) в ожидании dwell
 
         examples = saved.get("examples", {})
         self.examples: dict[str, list[list[float]]] = {
@@ -404,6 +572,8 @@ class PaletteManager:
 
     def update(self, f: Features, dt: float) -> Palette:
         """Шаг плавного перехода к целевой палитре; вызывается каждый кадр."""
+        dt = max(float(dt), 0.0)
+        self._elapsed += dt
         self.mood = mood_vector(f)
         self._mood_timer += dt
         if self._mood_timer >= self.MOOD_SAMPLE:
@@ -419,11 +589,21 @@ class PaletteManager:
         with self._lock:
             target = self.base_colors()
             if self.adaptive:
-                target = adapt(target, f, self.scene_adapt)
+                if self.colorscript and self.mode != AUTO and self.cs_contrast > 0.0:
+                    scale = self.cs_contrast / 0.65
+                    grade = (
+                        float(np.clip(self._cs_grade[0] * scale, -0.15, 0.18)),
+                        float(np.clip(self._cs_grade[1] * scale, -0.60, 0.60)),
+                        float(np.clip(self._cs_grade[2] * scale, -0.25, 0.30)),
+                    )
+                else:
+                    grade = (0.0, 0.0, 0.0)
+                target = adapt(target, f, self.scene_adapt, chapter_grade=grade)
             target_lab = to_oklab(target)
+            transition = self._transition
         if switched:
             self._changed(persist=False)
-        k = 1.0 - np.exp(-dt / (self.TRANSITION / 3.0)) if dt > 0 else 1.0
+        k = 1.0 - np.exp(-dt / (transition / 3.0)) if dt > 0 else 1.0
         self._live_lab = self._live_lab + (target_lab - self._live_lab) * k
         return Palette.from_colors(from_oklab(self._live_lab))
 
@@ -449,6 +629,11 @@ class PaletteManager:
                 "colors": _rounded(self.base_colors()),
                 "modified": self.modified and self.mode == "preset",
                 "adaptive": self.adaptive,
+                "colorscript": self.colorscript,
+                "cs_sensitivity": round(self.cs_sensitivity, 2),
+                "cs_dwell": round(self.cs_dwell, 1),
+                "cs_contrast": round(self.cs_contrast, 2),
+                "section_chapter": _chapter_letter(self._cs_chapter) if self._section_chapters else "",
                 "scene_name": self.scene_name,
                 "scene_palette": self.scene_palette,
                 "scene_defaults": [n for n in self.scene_defaults if self._exists(n)],
@@ -474,6 +659,10 @@ class PaletteManager:
             "colors": _rounded(self.colors),
             "modified": self.modified,
             "adaptive": self.adaptive,
+            "colorscript": self.colorscript,
+            "cs_sensitivity": round(self.cs_sensitivity, 2),
+            "cs_dwell": round(self.cs_dwell, 1),
+            "cs_contrast": round(self.cs_contrast, 2),
             "auto_candidates": list(self.auto_candidates),
             "scene_candidates": {k: list(v) for k, v in self.scene_candidates.items()},
             "examples": self.examples,
@@ -486,11 +675,13 @@ class PaletteManager:
 
     def select(self, name: str) -> None:
         with self._lock:
+            self._transition = self.TRANSITION
             if name == SCENE:
                 self.mode = SCENE
             elif name == AUTO:
                 self.mode = AUTO
                 self._auto_needs_pick = True
+                self._waiting_for_audio = False
             elif self._exists(name):
                 self.mode, self.preset = "preset", name
                 self.colors = np.asarray(self._preset_colors(name), np.float32)
@@ -578,7 +769,47 @@ class PaletteManager:
     def set_adaptive(self, enabled: bool) -> None:
         with self._lock:
             self.adaptive = bool(enabled)
+            self._transition = self.TRANSITION
         self._changed()
+
+    def set_colorscript(
+        self,
+        enabled: bool | None = None,
+        *,
+        sensitivity: float | None = None,
+        dwell: float | None = None,
+        contrast: float | None = None,
+    ) -> None:
+        """Настройки колорскрипта по частям: вкл/выкл, чувствительность, выдержка и контраст глав."""
+        changed = False
+        with self._lock:
+            if enabled is not None:
+                enabled = bool(enabled)
+                if enabled != self.colorscript:
+                    self.colorscript = enabled
+                    self._transition = self.TRANSITION
+                    self._deferred_chapter = None
+                    if self.mode == AUTO:
+                        self._auto_reconcile = True
+                    changed = True
+            if sensitivity is not None:
+                val = _clamp_float(sensitivity, 0.0, 1.0, self.cs_sensitivity)
+                if val != self.cs_sensitivity:
+                    self.cs_sensitivity = val
+                    changed = True
+            if dwell is not None:
+                val = _clamp_float(dwell, 5.0, 60.0, self.cs_dwell)
+                if val != self.cs_dwell:
+                    self.cs_dwell = val
+                    changed = True
+            if contrast is not None:
+                val = _clamp_float(contrast, 0.0, 1.0, self.cs_contrast)
+                if val != self.cs_contrast:
+                    self.cs_contrast = val
+                    self._transition = self.TRANSITION
+                    changed = True
+        if changed:
+            self._changed()
 
     def set_candidates(self, names: list[str]) -> None:
         """Какие пресеты участвуют в автовыборе (для текущей сцены или глобально)."""
@@ -659,28 +890,417 @@ class PaletteManager:
             self.scene_palette = name
             if switching:
                 self._restore_choice(self.scene_choices.get(scene))
+                self._section_palettes.clear()
+                self._palette_used_at.clear()
+                self._deferred_chapter = None
+                self._transition = self.TRANSITION
             if defaults is not None:
                 self.scene_defaults = clean_defaults
             if self.mode == AUTO and self.auto_current not in self.active_candidates():
                 self._auto_needs_pick = True
         self._changed(persist=False)
 
-    # ----- автовыбор -----
+    # ----- автовыбор и колорскрипт -----
+
+    def _part_conf_threshold(self) -> float:
+        """Порог уверенности границ PartTracker: 0.78 (спокойно) … 0.48 (средне) … 0.18 (чутко)."""
+        return 0.78 - 0.60 * self.cs_sensitivity
+
+    def _defer_window(self) -> float:
+        return min(self.DEFER_WINDOW, self.cs_dwell * 0.45)
+
+    def _update_portrait(self, f: Features, dt: float) -> None:
+        """Плавно обновляет музыкальный портрет текущего участка (энергия, тембр, лад, высота мелодии)."""
+        if f.level < 0.05:
+            return
+        cur = portrait_from_features(f)
+        alpha = 1.0 - float(np.exp(-dt / 4.0)) if dt > 0 else 1.0
+        p = self._portrait
+        p.energy += (cur.energy - p.energy) * alpha
+        p.brightness += (cur.brightness - p.brightness) * alpha
+        p.valence += (cur.valence - p.valence) * alpha
+        if cur.pitch_w > 0.0:
+            p.pitch_h += (cur.pitch_h - p.pitch_h) * alpha
+        p.pitch_w += (cur.pitch_w - p.pitch_w) * alpha
+
+    def _reset_track_script(self) -> None:
+        """Сбрасывает память глав и палитр для нового трека (в т. ч. при склейке без паузы)."""
+        self._section_chapters.clear()
+        self._section_palettes.clear()
+        self._palette_used_at.clear()
+        self._cs_chapter = 0
+        self._cs_grade = (0.0, 0.0, 0.0)
+        self._grade_since = 0.0
+        self._home_portrait = None
+        self._next_chapter = 1
+        self._part_pending = None
+        self._deferred_chapter = None
+        self._track_started_at = self._elapsed
+        self._track_bpm = 0.0
+        self._bpm_jump_held = 0.0
+        self._track_mood = None
+
+    def _anchor_opening_section(self, f: Features, palette_name: str | None = None) -> None:
+        """Фиксирует открывающую часть трека как домашнюю главу A (индекс 0)."""
+        p = self._portrait
+        self._home_portrait = MusicalPortrait(p.energy, p.brightness, p.valence, p.pitch_h, p.pitch_w)
+        label = f.clock.section
+        if label >= 0 and label not in self._section_chapters:
+            self._section_chapters[label] = _ChapterInfo(0, self._elapsed, self.mood.copy(), (0.0, 0.0, 0.0))
+        self._cs_chapter = 0
+        self._cs_grade = (0.0, 0.0, 0.0)
+        self._grade_since = 0.0
+        self._next_chapter = max(self._next_chapter, 1)
+        if palette_name:
+            self._section_palettes[0] = palette_name
+            self._palette_used_at[palette_name] = self._elapsed
+
+    def _is_gapless_new_track(self, f: Features, confidence: float) -> bool:
+        """Эвристика нового трека без паузы (crossfade, DJ-микс, склейка альбома)."""
+        if confidence < self.GAPLESS_CONFIDENCE:
+            return False
+        if self._elapsed - self._track_started_at < self.GAPLESS_MIN_TRACK_AGE:
+            return False
+        tempo_jumped = (
+            f.clock.confidence > 0.45
+            and self._track_bpm > 0.0
+            and _octave_bpm_diff(f.clock.bpm, self._track_bpm) > self.GAPLESS_BPM_JUMP
+        )
+        mood_jumped = (
+            self._track_mood is not None
+            and mood_distance(self.mood, self._track_mood) > self.GAPLESS_MOOD_JUMP
+        )
+        return tempo_jumped or mood_jumped
+
+    def _observe_structure(self, f: Features, dt: float) -> tuple[bool, tuple[int, bool, tuple[float, float, float]] | None, bool]:
+        """Пассивно отслеживает треки и главы (даже при colorscript=False).
+        Возвращает (track_event, settled_chapter=(chapter, is_return, grade), gapless_new_track)."""
+        self._update_portrait(f, dt)
+        if f.level >= 0.05:
+            self._sound_since += dt
+            self._silence_since = 0.0
+        else:
+            self._silence_since += dt
+            if self._silence_since >= 1.5:
+                self._sound_since = 0.0
+
+        # Если после тишины заиграла музыка, привязываем первую часть трека к главе A.
+        if f.level >= 0.05 and self._sound_since >= 2.0 and not self._section_chapters and f.clock.section >= 0:
+            self._anchor_opening_section(f)
+        elif f.level >= 0.05 and self._cs_chapter == 0 and self._home_portrait is not None and self._part_pending is None:
+            # Пока звучит домашняя глава A, мягко уточняем её опорный портрет.
+            alpha_h = 1.0 - float(np.exp(-dt / 8.0)) if dt > 0 else 1.0
+            h, p = self._home_portrait, self._portrait
+            h.energy += (p.energy - h.energy) * alpha_h
+            h.brightness += (p.brightness - h.brightness) * alpha_h
+            h.valence += (p.valence - h.valence) * alpha_h
+            if p.pitch_w > 0.1:
+                h.pitch_h += (p.pitch_h - h.pitch_h) * alpha_h
+            h.pitch_w += (p.pitch_w - h.pitch_w) * alpha_h
+
+        # Опорные темп и характер трека (для распознавания склеек без паузы).
+        sustained_bpm_track = False
+        if f.level >= 0.05 and f.clock.confidence > 0.45 and f.clock.bpm > 0.0:
+            if self._track_bpm <= 0.0:
+                self._track_bpm = f.clock.bpm
+                self._bpm_jump_held = 0.0
+            elif _octave_bpm_diff(f.clock.bpm, self._track_bpm) <= 0.08:
+                self._bpm_jump_held = 0.0
+                if self._part_pending is None:
+                    alpha = 1.0 - float(np.exp(-dt / 10.0)) if dt > 0 else 1.0
+                    self._track_bpm += (f.clock.bpm - self._track_bpm) * alpha
+            elif _octave_bpm_diff(f.clock.bpm, self._track_bpm) > self.GAPLESS_BPM_JUMP:
+                self._bpm_jump_held += dt
+                if (
+                    self._bpm_jump_held >= self.GAPLESS_BPM_HOLD
+                    and self._elapsed - self._track_started_at >= self.GAPLESS_MIN_TRACK_AGE
+                ):
+                    sustained_bpm_track = True
+            else:
+                self._bpm_jump_held = max(0.0, self._bpm_jump_held - dt)
+        else:
+            self._bpm_jump_held = max(0.0, self._bpm_jump_held - dt)
+
+        if f.level >= 0.05 and self._part_pending is None:
+            if self._track_mood is None:
+                self._track_mood = self.mood.copy()
+            else:
+                alpha_m = 1.0 - float(np.exp(-dt / 12.0)) if dt > 0 else 1.0
+                self._track_mood = self._track_mood + (self.mood - self._track_mood) * alpha_m
+
+        # Читаем новые события из Features.events по монотонно растущему ev.id.
+        track_event = False
+        conf_threshold = self._part_conf_threshold()
+        if f.events:
+            max_id = max(ev.id for ev in f.events)
+            if max_id < self._last_event_id:
+                self._last_event_id = 0  # новый анализатор (например, в тестах)
+            for ev in f.events:
+                if ev.id <= self._last_event_id:
+                    continue
+                self._last_event_id = ev.id
+                if ev.kind == "track_start":
+                    track_event = True
+                elif ev.kind == "part" and ev.data.get("status") == "confirmed":
+                    conf = float(ev.confidence)
+                    if conf >= conf_threshold:
+                        beat = int(ev.data.get("beat", f.clock.part_start))
+                        self._part_pending = _PendingPart(part_start=beat, confidence=conf, wait=self.PART_SETTLE_MAX)
+                        self._last_part_event_at = self._elapsed
+
+        if track_event:
+            self._reset_track_script()
+            return True, None, False
+
+        if sustained_bpm_track:
+            self._reset_track_script()
+            self._track_bpm = f.clock.bpm
+            self._track_mood = self.mood.copy()
+            return False, None, True
+
+        # Проверяем ожидающую подтверждения границу (ждём _resolve_last() на 8-й доле или таймаут).
+        pending = self._part_pending
+        if pending is None:
+            return False, None, False
+        if 0 <= f.clock.part_start < pending.part_start:
+            # Границу откатил _resolve_last() в PartTracker — это была ложная тревога.
+            self._part_pending = None
+            return False, None, False
+        pending.wait -= dt
+        ready = (f.clock.beat >= pending.part_start + self.PART_SETTLE_BEATS) or (pending.wait <= 0.0)
+        if not ready:
+            return False, None, False
+
+        self._part_pending = None
+        if self._is_gapless_new_track(f, pending.confidence):
+            self._reset_track_script()
+            if f.clock.confidence > 0.45 and f.clock.bpm > 0.0:
+                self._track_bpm = f.clock.bpm
+            self._track_mood = self.mood.copy()
+            return False, None, True
+
+        # Забываем старые буквы, не звучавшие больше ~одного трека (для непрерывных миксов).
+        expired = [k for k, info in self._section_chapters.items() if self._elapsed - info.last_seen > self.SECTION_TTL]
+        for k in expired:
+            ch = self._section_chapters.pop(k).chapter
+            self._section_palettes.pop(ch, None)
+
+        label = f.clock.section
+        info = self._section_chapters.get(label) if label >= 0 else None
+        if info is not None and mood_distance(self.mood, info.mood) <= self.RETURN_MOOD_LIMIT:
+            info.last_seen = self._elapsed
+            info.mood = 0.7 * info.mood + 0.3 * self.mood
+            self._cs_chapter = info.chapter
+            return False, (info.chapter, True, info.grade), False
+
+        # Новая глава: грейдинг считается от отличия текущего портрета от домашней части A.
+        if not self._section_chapters:
+            chapter = 0
+            self._next_chapter = 1
+            p = self._portrait
+            self._home_portrait = MusicalPortrait(p.energy, p.brightness, p.valence, p.pitch_h, p.pitch_w)
+            grade = (0.0, 0.0, 0.0)
+        else:
+            chapter = self._next_chapter
+            self._next_chapter += 1
+            home = self._home_portrait or MusicalPortrait()
+            grade = compute_chapter_grade(self._portrait, home, chapter)
+        if label >= 0:
+            self._section_chapters[label] = _ChapterInfo(chapter, self._elapsed, self.mood.copy(), grade)
+        self._cs_chapter = chapter
+        return False, (chapter, False, grade), False
+
+    def _pick_chapter_palette(self, f: Features, chapter: int, is_return: bool) -> tuple[str | None, str]:
+        """Выбирает палитру для главы колорскрипта: возврат знакомой или контраст новой."""
+        active = self.active_candidates()
+        ranked = rank_presets(self._anchors(active), mood_vector(f))
+        best_dist, best = ranked[0]
+        letter = _chapter_letter(chapter)
+
+        # 1. Возврат знакомой части: если её палитра всё ещё в пуле и близка к музыке — возвращаем её.
+        if is_return and chapter in self._section_palettes:
+            saved = self._section_palettes[chapter]
+            if saved == self.auto_current:
+                return None, ""
+            saved_dist = next((d for d, n in ranked if n == saved), None)
+            if saved_dist is not None and saved_dist <= best_dist + self.RETURN_TOLERANCE:
+                return saved, f"вернулась часть ({letter})" if letter else "вернулась часть трека"
+
+        # 2. Новая часть: если лидер по настроению уже отличается — берём его.
+        if best != self.auto_current:
+            current_dist = next((d for d, n in ranked if n == self.auto_current), None)
+            if current_dist is None or current_dist - best_dist >= self.AUTO_MARGIN or not is_return:
+                return best, f"новая часть ({letter})" if letter else "новая часть трека"
+
+        # 3. Лидер совпал с текущей палитрой — ищем близкую по настроению с контрастом в OKLab.
+        chapter_tol = 0.34 * self.cs_contrast
+        if chapter_tol <= 1e-4:
+            return None, ""
+        contrast_bonus = 0.22 * self.cs_contrast
+        reuse_penalty = 0.12 * self.cs_contrast
+        cur_colors = self._preset_colors(self.auto_current)
+        recent_used = {
+            name for name, ts in self._palette_used_at.items()
+            if name != self.auto_current and self._elapsed - ts <= self.RECENT_WINDOW
+        }
+        best_alt = None
+        best_score = float("inf")
+        for dist, name in ranked:
+            if name == self.auto_current:
+                continue
+            if dist > best_dist + chapter_tol:
+                break
+            contrast = palette_contrast(cur_colors, self._preset_colors(name))
+            reuse = reuse_penalty if name in recent_used else 0.0
+            score = dist - contrast_bonus * contrast + reuse
+            if score < best_score:
+                best_score = score
+                best_alt = name
+        if best_alt is not None:
+            return best_alt, f"новая часть ({letter})" if letter else "новая часть трека"
+        return None, ""
+
+    def _apply_auto_choice(self, name: str, reason_text: str, transition: float, chapter: int | None = None) -> bool:
+        self.auto_current = name
+        self.auto_reason = reason_text
+        self._auto_since = 0.0
+        self._auto_drift_timer = 0.0
+        self._transition = transition
+        self._palette_used_at[name] = self._elapsed
+        if chapter is not None:
+            self._section_palettes[chapter] = name
+        return True
 
     def _auto_step(self, f: Features, dt: float) -> bool:
         """Следит за сменами в музыке и при необходимости меняет пресет. True — сменил."""
-        event = self._detector.update(f, dt)
+        detector_event = self._detector.update(f, dt)
         with self._lock:
-            if self.mode != AUTO:
+            track_event, settled_chapter, gapless_track = self._observe_structure(f, dt)
+
+            # Режим «как было»: прежняя логика на ChangeDetector и ближайшем #1 без колорскрипта.
+            if not self.colorscript:
+                if self.mode != AUTO:
+                    return False
+                self._auto_since += dt
+                self._auto_drift_timer += dt
+                if self._auto_reconcile:
+                    self._auto_reconcile = False
+                    self._auto_pending = None
+                    return self._auto_switch(f, "start", margin=0.0, force=True, transition=self.TRANSITION)
+                if detector_event is not None:
+                    self._auto_pending = (self.AUTO_SETTLE[detector_event], detector_event)
+                if self._auto_needs_pick:
+                    self._auto_needs_pick = False
+                    self._auto_pending = None
+                    return self._auto_switch(f, "start", margin=0.0, force=True, transition=self.TRANSITION)
+                if self._auto_pending is not None:
+                    wait, reason = self._auto_pending
+                    wait -= dt
+                    if wait > 0:
+                        self._auto_pending = (wait, reason)
+                        return False
+                    self._auto_pending = None
+                    if reason == "track" or self._auto_since >= self.AUTO_DWELL:
+                        return self._auto_switch(f, reason, self.AUTO_MARGIN, transition=self.TRANSITION)
+                    return False
+                if self._auto_drift_timer >= self.AUTO_DRIFT_CHECK and self._auto_since >= self.AUTO_DWELL:
+                    self._auto_drift_timer = 0.0
+                    return self._auto_switch(f, "drift", self.AUTO_DRIFT_MARGIN, transition=self.TRANSITION)
                 return False
+
+            # Режим «как стало»: колорскрипт по частям трека + защита от тишины и склеек без пауз.
+            self._grade_since += dt
+            if settled_chapter is not None:
+                _ch, _ret, grade = settled_chapter
+                if self._grade_since >= self.cs_dwell or _ch == 0:
+                    self._cs_grade = grade
+                    self._grade_since = 0.0
+                    if self.mode != AUTO:
+                        self._transition = self.AUTO_SECTION_TRANSITION
+            if self.mode != AUTO:
+                if track_event or gapless_track:
+                    self._cs_grade = (0.0, 0.0, 0.0)
+                    self._grade_since = 0.0
+                    self._transition = self.AUTO_SECTION_TRANSITION
+                return settled_chapter is not None or track_event or gapless_track
+
             self._auto_since += dt
             self._auto_drift_timer += dt
-            if event is not None:
-                self._auto_pending = (self.AUTO_SETTLE[event], event)
-            if self._auto_needs_pick:
-                self._auto_needs_pick = False
+
+            # Мгновенная синхронизация после включения колорскрипта.
+            if self._auto_reconcile:
+                self._auto_reconcile = False
                 self._auto_pending = None
-                return self._auto_switch(f, "start", margin=0.0, force=True)
+                self._deferred_chapter = None
+                saved = self._section_palettes.get(self._cs_chapter)
+                if saved and saved in self.active_candidates():
+                    letter = _chapter_letter(self._cs_chapter)
+                    reason = f"часть ({letter})" if letter and self._section_chapters else self.REASONS["start"]
+                    return self._apply_auto_choice(saved, reason, self.TRANSITION, chapter=self._cs_chapter)
+                choice, reason = self._pick_chapter_palette(f, self._cs_chapter, is_return=False)
+                if choice is not None:
+                    return self._apply_auto_choice(choice, reason, self.TRANSITION, chapter=self._cs_chapter)
+                return self._auto_switch(f, "start", margin=0.0, force=True, transition=self.TRANSITION)
+
+            # Новый трек после паузы (от Analyzer или ChangeDetector, без дублирования).
+            if track_event or (detector_event == "track" and self._elapsed - self._track_started_at > 3.0):
+                if not track_event:
+                    self._reset_track_script()
+                self._auto_pending = (self.AUTO_TRACK_SETTLE_CS, "track")
+                self._deferred_chapter = None
+
+            # Новый трек без паузы (crossfade / резкий скачок темпа или характера на сильной границе).
+            if gapless_track:
+                self._auto_pending = None
+                self._deferred_chapter = None
+                switched = self._auto_switch(f, "track", margin=0.0, force=True, transition=self.AUTO_SECTION_TRANSITION)
+                self._anchor_opening_section(f, self.auto_current)
+                return switched
+
+            # Fallback ChangeDetector для эмбиента/музыки без бита (если PartTracker давно молчал).
+            if detector_event == "section" and (self._elapsed - self._last_part_event_at) >= 10.0:
+                if self._auto_pending is None or self._auto_pending[1] != "track":
+                    self._auto_pending = (self.AUTO_SETTLE["section"], "section")
+
+            # Первый подбор при включении AUTO: не залипаем на тишине при старте приложения.
+            if self._auto_needs_pick:
+                if f.level < 0.05:
+                    self._waiting_for_audio = True
+                    return False
+                if self._waiting_for_audio and self._sound_since < self.START_SETTLE:
+                    return False
+                self._auto_needs_pick = False
+                self._waiting_for_audio = False
+                self._auto_pending = None
+                switched = self._auto_switch(f, "start", margin=0.0, force=True, transition=self.TRANSITION)
+                self._anchor_opening_section(f, self.auto_current)
+                return switched
+
+            dwell = self.cs_dwell
+
+            # Подтверждённая и уточнённая глава от PartTracker.
+            if settled_chapter is not None:
+                chapter, is_return, _grade = settled_chapter
+                if self._auto_since >= dwell:
+                    self._deferred_chapter = None
+                    choice, reason = self._pick_chapter_palette(f, chapter, is_return)
+                    if choice is not None:
+                        return self._apply_auto_choice(choice, reason, self.AUTO_SECTION_TRANSITION, chapter=chapter)
+                    self._section_palettes.setdefault(chapter, self.auto_current)
+                elif dwell - self._auto_since <= self._defer_window():
+                    self._deferred_chapter = (chapter, is_return)
+
+            # Отложенная глава дождалась конца выдержки (если трек всё ещё в этой главе).
+            if self._deferred_chapter is not None and self._auto_since >= dwell:
+                chapter, is_return = self._deferred_chapter
+                self._deferred_chapter = None
+                if chapter == self._cs_chapter:
+                    choice, reason = self._pick_chapter_palette(f, chapter, is_return)
+                    if choice is not None:
+                        return self._apply_auto_choice(choice, reason, self.AUTO_SECTION_TRANSITION, chapter=chapter)
+                    self._section_palettes.setdefault(chapter, self.auto_current)
+
+            # Отложенный выбор после паузы нового трека или fallback-секции ChangeDetector.
             if self._auto_pending is not None:
                 wait, reason = self._auto_pending
                 wait -= dt
@@ -688,15 +1308,36 @@ class PaletteManager:
                     self._auto_pending = (wait, reason)
                     return False
                 self._auto_pending = None
-                if reason == "track" or self._auto_since >= self.AUTO_DWELL:
-                    return self._auto_switch(f, reason, self.AUTO_MARGIN)
+                if reason == "track":
+                    switched = self._auto_switch(f, "track", margin=0.0, force=True, transition=self.AUTO_SECTION_TRANSITION)
+                    self._anchor_opening_section(f, self.auto_current)
+                    return switched
+                if self._is_gapless_new_track(f, 1.0):
+                    self._reset_track_script()
+                    if f.clock.confidence > 0.45 and f.clock.bpm > 0.0:
+                        self._track_bpm = f.clock.bpm
+                    self._track_mood = self.mood.copy()
+                    switched = self._auto_switch(f, "track", margin=0.0, force=True, transition=self.AUTO_SECTION_TRANSITION)
+                    self._anchor_opening_section(f, self.auto_current)
+                    return switched
+                if self._auto_since >= dwell:
+                    chapter = self._next_chapter
+                    self._next_chapter += 1
+                    self._cs_chapter = chapter
+                    choice, text = self._pick_chapter_palette(f, chapter, is_return=False)
+                    if choice is not None:
+                        return self._apply_auto_choice(choice, text, self.AUTO_SECTION_TRANSITION, chapter=chapter)
                 return False
-            if self._auto_drift_timer >= self.AUTO_DRIFT_CHECK and self._auto_since >= self.AUTO_DWELL:
+
+            # Постепенный дрейф (страховка, если трек меняется плавно без резких границ).
+            if self._auto_drift_timer >= self.AUTO_DRIFT_CHECK and self._auto_since >= dwell:
                 self._auto_drift_timer = 0.0
-                return self._auto_switch(f, "drift", self.AUTO_DRIFT_MARGIN)
+                return self._auto_switch(f, "drift", self.AUTO_DRIFT_MARGIN, transition=self.AUTO_SECTION_TRANSITION)
             return False
 
-    def _auto_switch(self, f: Features, reason: str, margin: float, force: bool = False) -> bool:
+    def _auto_switch(
+        self, f: Features, reason: str, margin: float, force: bool = False, transition: float | None = None,
+    ) -> bool:
         ranked = rank_presets(self._anchors(self.active_candidates()), mood_vector(f))
         best_distance, best = ranked[0]
         if not force:
@@ -705,11 +1346,9 @@ class PaletteManager:
             current = next((d for d, n in ranked if n == self.auto_current), None)
             if current is not None and current - best_distance < margin:
                 return False  # выигрыш слишком мал — не дёргаем палитру
-        self.auto_current = best
-        self.auto_reason = self.REASONS.get(reason, "")
-        self._auto_since = 0.0
-        self._auto_drift_timer = 0.0
-        return True
+        return self._apply_auto_choice(
+            best, self.REASONS.get(reason, ""), self.TRANSITION if transition is None else transition,
+        )
 
     # ----- внутреннее -----
 

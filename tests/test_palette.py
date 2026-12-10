@@ -416,3 +416,221 @@ def test_bad_scene_settings_are_ignored():
     assert manager.scene_presets == {}
     manager.set_scene_palette("Океан", scene="ink")
     assert manager.mode == SCENE
+
+
+# ---------- колорскрипт по частям трека ----------
+
+from chromatica.analysis.clock import ClockState  # noqa: E402
+from chromatica.analysis.events import Event  # noqa: E402
+from chromatica.palette import palette_contrast  # noqa: E402
+
+
+def _part_frame(
+    *, beat: int, part_start: int, section: int, bpm: float = 120.0,
+    level: float = 0.7, events: tuple[Event, ...] = (), **slow,
+) -> Features:
+    f = frame(level=level, bass=0.5, mid=0.5, high=0.5, **slow)
+    f.clock = ClockState(
+        bpm=bpm, confidence=0.8, beat=beat, bar=beat // 4, bar_beat=beat % 4,
+        section=section, part_start=part_start, part_confidence=0.8 if part_start > 0 else 0.0,
+    )
+    f.events = events
+    return f
+
+
+def test_palette_contrast_orders_opposite_and_same():
+    assert palette_contrast(PRESETS["Лава"], PRESETS["Лава"]) == 0.0
+    assert palette_contrast(PRESETS["Лава"], PRESETS["Океан"]) > 0.7
+    assert palette_contrast(PRESETS["Лава"], PRESETS["Океан"]) > palette_contrast(PRESETS["Лава"], PRESETS["Гранат"])
+
+
+def test_colorscript_waits_for_real_audio_after_silent_start():
+    manager = PaletteManager()
+    manager.select(AUTO)
+    # Старт в тишине не должен навсегда фиксировать «Океан».
+    for _ in range(30):
+        manager.update(Features.silent(64), 1 / 30)
+    assert manager._auto_needs_pick is True
+
+    # Приходит энергичная электроника: через START_SETTLE (3с) выбирается «Неон».
+    edm = frame(level=0.8, bass=0.8, mid=0.5, high=0.6, energy=0.85, punch=0.9, density=0.6, brightness=0.6)
+    for _ in range(int(4 * 30)):
+        manager.update(edm, 1 / 30)
+    assert manager.auto_current == "Неон"
+
+
+def test_colorscript_contrasts_chapters_and_recalls_returning_section():
+    manager = PaletteManager()
+    manager.set_scene_palette("Краски", scene="paint", defaults=["Лава", "Краски", "Полночь", "Океан", "Гранат"])
+    manager.select(AUTO)
+    # Настроение, при котором «Лава» #1, но «Краски» и «Полночь» рядом (в пределах CHAPTER_TOLERANCE).
+    groove = dict(energy=0.62, punch=0.45, density=0.68, brightness=0.58)
+    for i in range(60):
+        manager.update(_part_frame(beat=i // 15, part_start=0, section=0, **groove), 1 / 30)
+    verse_a = manager.auto_current
+    assert verse_a in {"Лава", "Краски", "Гранат"}
+
+    # Ждём AUTO_DWELL_CS, чтобы на припеве разрешилась смена главы.
+    for i in range(int(20 * 30)):
+        manager.update(_part_frame(beat=4 + i // 15, part_start=0, section=0, **groove), 1 / 30)
+
+    # Припев B: подтверждённая уверенная граница на доле 44.
+    ev_b = (Event(1, 22.0, "part", 0.85, {"status": "confirmed", "beat": 44, "label": 1}),)
+    manager.update(_part_frame(beat=48, part_start=44, section=1, events=ev_b, **groove), 1 / 30)
+    # Ждём 8 долей от границы (beat 52) — _resolve_last() завершён.
+    for b in range(49, 53):
+        manager.update(_part_frame(beat=b, part_start=44, section=1, **groove), 0.5)
+    chorus_b = manager.auto_current
+    assert chorus_b != verse_a, "новая глава должна контрастировать с предыдущей"
+    assert "новая часть (B)" in manager.auto_reason
+
+    # Ждём выдержку и возвращаемся в часть A (label=0).
+    for i in range(int(20 * 30)):
+        manager.update(_part_frame(beat=53 + i // 15, part_start=44, section=1, **groove), 1 / 30)
+    ev_a = (Event(2, 44.0, "part", 0.78, {"status": "confirmed", "beat": 94, "label": 0}),)
+    manager.update(_part_frame(beat=98, part_start=94, section=0, events=ev_a, **groove), 1 / 30)
+    for b in range(99, 103):
+        manager.update(_part_frame(beat=b, part_start=94, section=0, **groove), 0.5)
+    assert manager.auto_current == verse_a
+    assert "вернулась часть (A)" in manager.auto_reason
+
+
+def test_colorscript_ignores_low_confidence_and_retracted_boundaries():
+    manager = PaletteManager()
+    manager.set_scene_palette("Краски", scene="paint", defaults=["Лава", "Краски", "Полночь", "Океан"])
+    manager.select(AUTO)
+    groove = dict(energy=0.62, punch=0.45, density=0.68, brightness=0.58)
+    for i in range(int(22 * 30)):
+        manager.update(_part_frame(beat=i // 15, part_start=0, section=0, **groove), 1 / 30)
+    initial = manager.auto_current
+
+    # Низкоуверенная граница игнорируется.
+    weak = (Event(1, 22.0, "part", 0.15, {"status": "confirmed", "beat": 44, "label": 1}),)
+    for b in range(48, 56):
+        manager.update(_part_frame(beat=b, part_start=44, section=1, events=weak if b == 48 else (), **groove), 0.5)
+    assert manager.auto_current == initial
+
+    # Уверенная граница, откаченная _resolve_last() (part_start вернулся назад), тоже игнорируется.
+    retracted = (Event(2, 26.0, "part", 0.92, {"status": "confirmed", "beat": 60, "label": 2}),)
+    manager.update(_part_frame(beat=64, part_start=60, section=2, events=retracted, **groove), 0.5)
+    manager.update(_part_frame(beat=65, part_start=0, section=0, **groove), 0.5)  # откат!
+    for b in range(66, 72):
+        manager.update(_part_frame(beat=b, part_start=0, section=0, **groove), 0.5)
+    assert manager.auto_current == initial
+
+
+def test_colorscript_detects_gapless_new_track_and_ignores_octave_bpm_glitch():
+    manager = PaletteManager()
+    manager.set_scene_palette("Краски", scene="paint", defaults=["Лава", "Краски", "Полночь", "Океан", "Неон"])
+    manager.select(AUTO)
+    track1 = dict(energy=0.80, punch=0.85, density=0.60, brightness=0.60)
+    # 26 секунд первого трека в 100 BPM — копим опорный темп и характер.
+    for i in range(int(26 * 30)):
+        manager.update(_part_frame(beat=i // 18, part_start=0, section=0, bpm=100.0, **track1), 1 / 30)
+    assert manager.auto_current == "Неон"
+
+    # Октавный скачок 100 → 200 BPM НЕ должен сбрасывать трек как «новый трек».
+    ev_oct = (Event(1, 26.0, "part", 0.80, {"status": "confirmed", "beat": 45, "label": 1}),)
+    manager.update(_part_frame(beat=49, part_start=45, section=1, bpm=200.0, events=ev_oct, **track1), 0.5)
+    for b in range(50, 55):
+        manager.update(_part_frame(beat=b, part_start=45, section=1, bpm=200.0, **track1), 0.5)
+    assert manager.auto_reason != "новый трек"
+
+    # Настоящий стык нового трека без паузы: 100 → 134 BPM + спокойный эмбиент, даже ДО окончания dwell!
+    track2 = dict(energy=0.20, punch=0.10, density=0.20, brightness=0.70)
+    ev_gapless = (Event(2, 29.0, "part", 0.90, {"status": "confirmed", "beat": 58, "label": 2}),)
+    manager.update(_part_frame(beat=62, part_start=58, section=2, bpm=134.0, events=ev_gapless, **track2), 0.5)
+    for b in range(63, 68):
+        manager.update(_part_frame(beat=b, part_start=58, section=2, bpm=134.0, **track2), 0.5)
+    assert manager.auto_current == "Океан"
+    assert manager.auto_reason == "новый трек"
+    assert manager.state()["section_chapter"] == "A"
+
+
+def test_colorscript_sustained_bpm_shift_resets_gapless_track_without_part_event():
+    manager = PaletteManager()
+    manager.set_scene_palette("Краски", scene="paint", defaults=["Лава", "Краски", "Полночь", "Океан", "Неон"])
+    manager.select(AUTO)
+    t1 = dict(energy=0.80, punch=0.85, density=0.60, brightness=0.60)
+    for i in range(int(26 * 30)):
+        manager.update(_part_frame(beat=i // 18, part_start=0, section=0, bpm=124.0, **t1), 1 / 30)
+    assert manager.auto_current == "Неон"
+
+    # Новый трек в 96 BPM приклеился без паузы и даже без part-события: 4.5 с нового темпа сбрасывают трек.
+    t2 = dict(energy=0.20, punch=0.10, density=0.20, brightness=0.70)
+    for i in range(int(4.5 * 30)):
+        manager.update(_part_frame(beat=50 + i // 20, part_start=0, section=0, bpm=96.0, **t2), 1 / 30)
+    assert manager.auto_current == "Океан"
+    assert manager.auto_reason == "новый трек"
+
+
+def test_colorscript_fixed_mode_grades_by_music_delta_and_settings():
+    from chromatica.palette import MusicalPortrait, compute_chapter_grade
+
+    calm_minor_a = MusicalPortrait(energy=0.25, brightness=0.35, valence=-0.30, pitch_h=0.35, pitch_w=0.8)
+    bright_major_b = MusicalPortrait(energy=0.75, brightness=0.70, valence=0.35, pitch_h=0.75, pitch_w=0.8)
+    dark_bridge = MusicalPortrait(energy=0.15, brightness=0.20, valence=-0.40, pitch_h=0.20, pitch_w=0.8)
+
+    # Возврат в домашнюю главу A — чистый ноль.
+    assert compute_chapter_grade(bright_major_b, calm_minor_a, chapter=0) == (0.0, 0.0, 0.0)
+
+    # Припев энергичнее, мажорнее и выше по мелодии, чем A → светлее, теплее, сочнее.
+    g_up = compute_chapter_grade(bright_major_b, calm_minor_a, chapter=1)
+    assert g_up[0] > 0.05 and g_up[1] > 0.25 and g_up[2] > 0.10
+
+    # Мрачный тихий бридж после бодрого мажора → прохладнее, глубже и спокойнее (даже для главы B!).
+    g_down = compute_chapter_grade(dark_bridge, bright_major_b, chapter=1)
+    assert g_down[0] < -0.05 and g_down[1] < -0.25 and g_down[2] < -0.10
+
+    # Проверка применения в adapt(): теплота/светлота следуют за знаком грейдинга, а adapt=0 всё блокирует.
+    colors = np.asarray(PRESETS["Краски"], np.float32)
+    f = mood(energy=0.5, brightness=0.5)
+    home_rgb = adapt(colors, f, chapter_grade=(0.0, 0.0, 0.0))
+    up_rgb = adapt(colors, f, chapter_grade=g_up)
+    down_rgb = adapt(colors, f, chapter_grade=g_down)
+    assert warm_minus_cool(up_rgb) > warm_minus_cool(home_rgb) + 0.03
+    assert warm_minus_cool(down_rgb) < warm_minus_cool(home_rgb) - 0.03
+    assert lightness(up_rgb) > lightness(down_rgb) + 0.04
+    assert np.allclose(adapt(colors, f, {"light": 0.0, "warmth": 0.0, "saturation": 0.0}, chapter_grade=g_up), colors, atol=2e-3)
+
+    # Параметры колорскрипта валидируются, ограничиваются и сохраняются в настройках.
+    manager = PaletteManager({"adaptive": True})
+    manager.set_colorscript(False, sensitivity=1.5, dwell=2.0, contrast=-0.2)
+    state = manager.state()
+    assert state["colorscript"] is False
+    assert state["cs_sensitivity"] == 1.0
+    assert state["cs_dwell"] == 5.0
+    assert state["cs_contrast"] == 0.0
+
+    manager.set_colorscript(True, sensitivity=0.85, dwell=12.0, contrast=0.8)
+    restored = PaletteManager(manager.to_settings())
+    assert restored.colorscript is True
+    assert restored.cs_sensitivity == 0.85
+    assert restored.cs_dwell == 12.0
+    assert restored.cs_contrast == 0.8
+
+
+def test_colorscript_sensitivity_and_dwell_control_switches():
+    manager = PaletteManager()
+    manager.set_scene_palette("Краски", scene="paint", defaults=["Лава", "Краски", "Полночь", "Океан"])
+    manager.select(AUTO)
+    # Низкая чувствительность (0.0 → порог 0.78) и короткая выдержка (6 с).
+    manager.set_colorscript(True, sensitivity=0.0, dwell=6.0, contrast=0.8)
+    groove = dict(energy=0.62, punch=0.45, density=0.68, brightness=0.58)
+    for i in range(int(8 * 30)):
+        manager.update(_part_frame(beat=i // 15, part_start=0, section=0, **groove), 1 / 30)
+    first = manager.auto_current
+
+    # Граница с conf=0.55 при sensitivity=0.0 игнорируется.
+    mid_ev = (Event(1, 8.0, "part", 0.55, {"status": "confirmed", "beat": 16, "label": 1}),)
+    for b in range(20, 26):
+        manager.update(_part_frame(beat=b, part_start=16, section=1, events=mid_ev if b == 20 else (), **groove), 0.5)
+    assert manager.auto_current == first
+
+    # Повышаем чувствительность (0.8 → порог 0.30): граница с conf=0.55 срабатывает уже через 6 с выдержки!
+    manager.set_colorscript(sensitivity=0.8)
+    ev2 = (Event(2, 12.0, "part", 0.55, {"status": "confirmed", "beat": 30, "label": 2}),)
+    for b in range(34, 40):
+        manager.update(_part_frame(beat=b, part_start=30, section=2, events=ev2 if b == 34 else (), **groove), 0.5)
+    assert manager.auto_current != first
+

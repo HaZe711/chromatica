@@ -458,6 +458,13 @@ def create_app(services: Services) -> web.Application:
             palettes.delete(str(command["name"]))
         elif kind == "palette_adaptive":
             palettes.set_adaptive(bool(command["enabled"]))
+        elif kind == "palette_colorscript":
+            palettes.set_colorscript(
+                enabled=bool(command["enabled"]) if "enabled" in command else None,
+                sensitivity=float(command["sensitivity"]) if "sensitivity" in command else None,
+                dwell=float(command["dwell"]) if "dwell" in command else None,
+                contrast=float(command["contrast"]) if "contrast" in command else None,
+            )
         elif kind == "palette_candidates":
             palettes.set_candidates([str(name) for name in command["names"]])
         elif kind == "palette_reset_candidates":

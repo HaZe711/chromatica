@@ -74,6 +74,28 @@ const MARKUP = `
     <div class="pal-candidates"></div>
   </div>
   <div class="pal-mood"></div>
+  <div class="pal-cs">
+    <div class="pal-cs-head">
+      <label class="pal-toggle pal-cs-toggle" title="Ведёт цвет по главам трека: контраст и возврат палитр в автовыборе, музыкальный грейдинг глав при фиксированной палитре">
+        <input class="pal-cs-enabled" type="checkbox"><span>По частям (колорскрипт)</span>
+      </label>
+      <span class="pal-cs-badge" hidden></span>
+    </div>
+    <div class="pal-cs-grid">
+      <label class="pal-cs-ctrl" title="Насколько крупная смена в музыке открывает новую главу">
+        <span class="pal-cs-row"><span>Чувствительность</span><span class="pal-cs-val" data-cs-val="sensitivity"></span></span>
+        <input class="pal-cs-range" data-cs="sensitivity" type="range" min="0" max="1" step="0.05">
+      </label>
+      <label class="pal-cs-ctrl" title="Минимальное время между сменами глав или палитр (кроме нового трека)">
+        <span class="pal-cs-row"><span>Не чаще</span><span class="pal-cs-val" data-cs-val="dwell"></span></span>
+        <input class="pal-cs-range" data-cs="dwell" type="range" min="5" max="60" step="1">
+      </label>
+      <label class="pal-cs-ctrl" title="Насколько заметно отличаются соседние главы (в автовыборе и грейдинге)">
+        <span class="pal-cs-row"><span>Контраст глав</span><span class="pal-cs-val" data-cs-val="contrast"></span></span>
+        <input class="pal-cs-range" data-cs="contrast" type="range" min="0" max="1" step="0.05">
+      </label>
+    </div>
+  </div>
   <div class="pal-why"></div>
   <div class="pal-actions">
     <button type="button" class="pal-learn" title="Запомнить характер последних ~15 секунд музыки как пример для текущей палитры">Подходит к этой музыке</button>
@@ -240,6 +262,28 @@ export function createPaletteUI(root, send) {
     });
 
     $(".pal-adaptive").checked = p.adaptive;
+    const csOn = p.colorscript !== false;
+    $(".pal-cs-enabled").checked = csOn;
+    $(".pal-cs-grid").hidden = !csOn;
+    const badge = $(".pal-cs-badge");
+    badge.hidden = !csOn || !p.section_chapter;
+    badge.textContent = p.section_chapter ? `Глава ${p.section_chapter}` : "";
+    const csValues = {
+      sensitivity: p.cs_sensitivity ?? 0.5,
+      dwell: p.cs_dwell ?? 18,
+      contrast: p.cs_contrast ?? 0.65,
+    };
+    const csFormat = {
+      sensitivity: (v) => `${Math.round(v * 100)}%`,
+      dwell: (v) => `${Math.round(v)} с`,
+      contrast: (v) => `${Math.round(v * 100)}%`,
+    };
+    for (const key of Object.keys(csValues)) {
+      const input = root.querySelector(`[data-cs="${key}"]`);
+      const out = root.querySelector(`[data-cs-val="${key}"]`);
+      if (input && document.activeElement !== input) input.value = String(csValues[key]);
+      if (out && document.activeElement !== input) out.textContent = csFormat[key](csValues[key]);
+    }
     const userPreset = p.mode === "preset" && p.presets.some((x) => x.name === p.preset && (x.scope === "user" || x.scope === "scene_user"));
     $(".pal-save").textContent = p.modified ? "Сохранить…" : "+ Своя палитра";
     $(".pal-reset").disabled = !p.modified;
@@ -292,6 +336,23 @@ export function createPaletteUI(root, send) {
 
   $(".pal-preset").onchange = (event) => send({ type: "palette_select", name: event.target.value });
   $(".pal-adaptive").onchange = (event) => send({ type: "palette_adaptive", enabled: event.target.checked });
+  $(".pal-cs-enabled").onchange = (event) => send({ type: "palette_colorscript", enabled: event.target.checked });
+  let csTimer = 0;
+  root.querySelectorAll(".pal-cs-range").forEach((input) => {
+    const key = input.dataset.cs;
+    const out = root.querySelector(`[data-cs-val="${key}"]`);
+    const format = (v) => (key === "dwell" ? `${Math.round(v)} с` : `${Math.round(v * 100)}%`);
+    const push = () => send({ type: "palette_colorscript", [key]: Number(input.value) });
+    input.oninput = () => {
+      if (out) out.textContent = format(Number(input.value));
+      clearTimeout(csTimer);
+      csTimer = setTimeout(push, 80);
+    };
+    input.onchange = () => {
+      clearTimeout(csTimer);
+      push();
+    };
+  });
   $(".pal-reset").onclick = () => send({ type: "palette_reset" });
   $(".pal-reset-cands").onclick = () => send({ type: "palette_reset_candidates" });
   $(".pal-learn").onclick = () => send({ type: "palette_learn" });

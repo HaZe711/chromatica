@@ -111,13 +111,13 @@ def test_remote_route_and_scene_params_ws_sync(tmp_path):
     from aiohttp.test_utils import TestClient, TestServer
     from chromatica.engine import Engine, SilentSource
     from chromatica.palette import PaletteManager
-    from chromatica.server import Hub, Services, create_app
+    from chromatica.server import Hub, Services, create_app, palette_state_message
 
     async def scenario():
         settings = Settings(tmp_path / "settings.json")
         engine = Engine(SilentSource())
         hub = Hub()
-        palettes = PaletteManager(settings.palette)
+        palettes = PaletteManager(settings.palette, on_change=lambda _p: hub.publish(palette_state_message(palettes)))
         info = {"device": "test", "sample_rate": 48000, "lan_enabled": True}
         app = create_app(Services(engine, palettes, hub, settings, info, fps=60.0))
         async with TestClient(TestServer(app)) as client:
@@ -151,6 +151,16 @@ def test_remote_route_and_scene_params_ws_sync(tmp_path):
                     reset_msg = msg
                     break
             assert reset_msg is not None and reset_msg["values"] == {}
+
+            await ws1.send_json({"type": "palette_colorscript", "enabled": False, "sensitivity": 0.8, "dwell": 10, "contrast": 0.9})
+            cs_msg = None
+            for _ in range(10):
+                msg = await ws2.receive_json(timeout=2.0)
+                if msg.get("type") == "palette_state" and msg.get("colorscript") is False:
+                    cs_msg = msg
+                    break
+            assert cs_msg is not None and palettes.colorscript is False
+            assert cs_msg["cs_sensitivity"] == 0.8 and cs_msg["cs_dwell"] == 10.0 and cs_msg["cs_contrast"] == 0.9
 
             await ws1.close()
             await ws2.close()
