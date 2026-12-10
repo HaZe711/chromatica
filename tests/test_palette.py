@@ -634,3 +634,127 @@ def test_colorscript_sensitivity_and_dwell_control_switches():
         manager.update(_part_frame(beat=b, part_start=30, section=2, events=ev2 if b == 34 else (), **groove), 0.5)
     assert manager.auto_current != first
 
+
+# ---------- свободный режим и вкусовой калибратор ----------
+
+from chromatica.palette import FREE, parse_free_palette, infer_scene_spec, generate_palette  # noqa: E402
+from chromatica.palette_gen import FreePaletteSpec, guard_color  # noqa: E402
+
+
+def test_parse_free_palette_and_infer_scene_specs():
+    parsed = parse_free_palette("style=pigment, light=0.14..0.92, chroma=0.05..0.17, hues=140..340, мусор=1")
+    assert parsed == {"style": "pigment", "light": [0.14, 0.92], "chroma": [0.05, 0.17], "hues": [140.0, 340.0]}
+
+    # Автовывод сам различает сцены-материалы (Краски → pigment) и сцены-свечения (Неон/Аврора → glow).
+    paint_spec = infer_scene_spec(PRESETS["Краски"])
+    assert paint_spec.style == "pigment" and paint_spec.light[0] <= 0.28
+
+    nebula_spec = infer_scene_spec(PRESETS["Радуга"])
+    assert nebula_spec.style == "glow" and nebula_spec.light[0] >= 0.40
+
+    # У сцены с warmth=0 (как «Аврора») автоматически выводится её родной сектор оттенков.
+    aurora_spec = infer_scene_spec(PRESETS["Аврора"], adapt_weights={"warmth": 0.0, "light": 0.7})
+    assert aurora_spec.style == "glow" and aurora_spec.hues is not None
+
+
+def test_free_generator_avoids_swamp_and_respects_scene_slot():
+    # Проверка охранника болотно-оливкового сектора (OKLab ~112° на средней светлоте).
+    l_g, c_g, h_g = guard_color(0.55, 0.11, 112.0)
+    assert not (95.0 <= h_g <= 132.0 and l_g < 0.72), (l_g, c_g, h_g)
+
+    # Слот пигментной сцены: тёмный якорь 0 и светлый пик 3, без «молока».
+    pigment = FreePaletteSpec(style="pigment", light=(0.14, 0.92), chroma=(0.05, 0.17))
+    cols_p, _ = generate_palette(
+        energy=0.6, punch=0.5, density=0.6, brightness=0.5, valence=0.2,
+        pitch_h=0.5, pitch_w=0.5, chord_hue=0.3, spec=pigment,
+    )
+    lab_p = to_oklab(cols_p)
+    assert lab_p[0, 0] < 0.30 and lab_p[3, 0] > 0.75
+
+    # Слот с ограничением оттенков (холодная Аврора 140°..330°): все хроматические цвета внутри сектора.
+    cool = FreePaletteSpec(style="glow", light=(0.48, 0.88), chroma=(0.10, 0.22), hues=(140.0, 330.0))
+    for var in range(6):
+        cols_c, _ = generate_palette(
+            energy=0.8, punch=0.7, density=0.7, brightness=0.8, valence=0.45,
+            pitch_h=0.8, pitch_w=0.9, chord_hue=0.1 * var, spec=cool, variation=var,
+        )
+        lab_c = to_oklab(cols_c)
+        assert float(lab_c[:, 0].min()) >= 0.42
+        hues = np.degrees(np.arctan2(lab_c[:, 2], lab_c[:, 1])) % 360.0
+        for h in hues:
+            assert 135.0 <= h <= 335.0, f"оттенок {h:.1f}° вышел за сектор 140..330"
+
+
+def test_free_mode_chapters_recall_regenerate_and_taste_calibrator():
+    manager = PaletteManager()
+    manager.set_scene_palette(
+        "Краски", scene="paint",
+        free_spec={"style": "pigment", "light": [0.14, 0.92], "chroma": [0.05, 0.17]},
+    )
+    manager.select(FREE)
+    # 20 секунд спокойного минора (глава A) — копится история для learn() и проходит dwell.
+    calm = dict(energy=0.25, punch=0.15, density=0.25, brightness=0.35)
+    for i in range(int(20 * 30)):
+        f = _part_frame(beat=i // 15, part_start=0, section=0, **calm)
+        f.harmony = Harmony(chord="Am", mood=0.2, key_confidence=0.9)
+        manager.update(f, 1 / 30)
+    cols_a = manager.base_colors().copy()
+    assert cols_a.shape == (N_COLORS, 3)
+
+    # Припев B: генерируется заметно контрастная палитра.
+    ev_b = (Event(1, 20.0, "part", 0.85, {"status": "confirmed", "beat": 40, "label": 1}),)
+    chorus = dict(energy=0.80, punch=0.75, density=0.75, brightness=0.75)
+    for b in range(44, 50):
+        f = _part_frame(beat=b, part_start=40, section=1, events=ev_b if b == 44 else (), **chorus)
+        f.harmony = Harmony(chord="G", mood=0.85, key_confidence=0.9)
+        manager.update(f, 0.5)
+    cols_b = manager.base_colors().copy()
+    assert palette_contrast(cols_a, cols_b) > 0.25
+    assert "новая часть (B)" in manager.free_reason
+
+    # Возврат в часть A возвращает сгенерированные цвета A.
+    for i in range(int(20 * 30)):
+        f = _part_frame(beat=50 + i // 15, part_start=40, section=1, **chorus)
+        manager.update(f, 1 / 30)
+    ev_a = (Event(2, 43.0, "part", 0.85, {"status": "confirmed", "beat": 90, "label": 0}),)
+    for b in range(94, 100):
+        f = _part_frame(beat=b, part_start=90, section=0, events=ev_a if b == 94 else (), **calm)
+        manager.update(f, 0.5)
+    assert np.allclose(manager.base_colors(), cols_a, atol=1e-4)
+    assert "вернулась часть (A)" in manager.free_reason
+
+    # Кнопка 🎲 (regenerate) создаёт свежую вариацию.
+    manager.regenerate()
+    cols_var = manager.base_colors().copy()
+    assert not np.allclose(cols_var, cols_a, atol=0.05)
+
+    # Калибратор вкуса: 10 секунд спокойного минора + запоминаем тёплую «Лаву» на сцене paint.
+    for i in range(int(10 * 30)):
+        f = _part_frame(beat=100 + i // 15, part_start=90, section=0, **calm)
+        f.harmony = Harmony(chord="Am", mood=0.2, key_confidence=0.9)
+        manager.update(f, 1 / 30)
+    manager.select("Лава")
+    ok, _ = manager.learn()
+    assert ok and manager.state()["taste_count"] == 1
+    assert manager.taste_examples[-1]["scene"] == "paint"
+
+    # На похожей музыке в FREE режиме генератор притягивается к тёплому вкусу, не ломая слот сцены.
+    base_warm, _ = generate_palette(
+        energy=0.25, punch=0.15, density=0.25, brightness=0.35, valence=-0.3,
+        pitch_h=0.5, pitch_w=0.0, chord_hue=0.6, spec=manager.scene_free_spec,
+        taste_examples=[], scene_name="paint",
+    )
+    pulled_warm, _ = generate_palette(
+        energy=0.25, punch=0.15, density=0.25, brightness=0.35, valence=-0.3,
+        pitch_h=0.5, pitch_w=0.0, chord_hue=0.6, spec=manager.scene_free_spec,
+        taste_examples=manager.taste_examples * 3, scene_name="paint",
+    )
+    assert warm_minus_cool(pulled_warm) > warm_minus_cool(base_warm) + 0.08
+
+    # Вкусовые примеры сохраняются в settings и очищаются через forget(FREE).
+    restored = PaletteManager(manager.to_settings())
+    assert len(restored.taste_examples) == 1
+    restored.set_scene_palette("Краски", scene="paint")
+    restored.forget(FREE)
+    assert restored.taste_examples == []
+

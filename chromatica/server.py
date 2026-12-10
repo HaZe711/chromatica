@@ -19,7 +19,7 @@ from aiohttp import WSMsgType, web
 from chromatica.analysis.features import Features
 from chromatica.engine import Engine
 from chromatica.images import add_image_routes
-from chromatica.palette import DEFAULT_PRESET, Palette, PaletteManager, parse_adapt
+from chromatica.palette import DEFAULT_PRESET, Palette, PaletteManager, parse_adapt, parse_free_palette
 from chromatica.settings import Settings
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -209,6 +209,11 @@ def list_scenes(scenes_dir: Path = WEB_DIR / "scenes") -> list[dict]:
         adapt_line = re.search(r"^//\s*adapt\s*:\s*(.+)$", source, re.MULTILINE)
         if adapt_line:
             entry["adapt"] = parse_adapt(adapt_line.group(1))
+        free_line = re.search(r"^//\s*free-palette\s*:\s*(.+)$", source, re.MULTILINE)
+        if free_line:
+            free_spec = parse_free_palette(free_line.group(1))
+            if free_spec:
+                entry["free_palette"] = free_spec
         if params:
             entry["params"] = params
         result.append(entry)
@@ -439,9 +444,12 @@ def create_app(services: Services) -> web.Application:
                 defaults=info.get("palettes", []),
                 own=info.get("own_palettes", {}),
                 adapt_weights=info.get("adapt", {}),
+                free_spec=info.get("free_palette", {}),
             )
         elif fallback_palette:
-            palettes.set_scene_palette(fallback_palette, scene=scene_name, defaults=[], own={}, adapt_weights={})
+            palettes.set_scene_palette(
+                fallback_palette, scene=scene_name, defaults=[], own={}, adapt_weights={}, free_spec={},
+            )
 
     def handle_palette(kind: str, command: dict) -> None:
         if kind == "palette_select":
@@ -474,6 +482,8 @@ def create_app(services: Services) -> web.Application:
             hub.send({"type": "palette_error" if not ok else "palette_note", "message": message})
         elif kind == "palette_forget":
             palettes.forget(str(command["name"]))
+        elif kind == "palette_regenerate":
+            palettes.regenerate()
         elif kind == "scene_palette":
             scene_name = str(command.get("scene", ""))
             if scene_name:

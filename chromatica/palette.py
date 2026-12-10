@@ -15,12 +15,36 @@ from dataclasses import dataclass
 import numpy as np
 
 from chromatica.analysis.features import Features
+from chromatica.palette_gen import (
+    FreePaletteSpec,
+    MAX_TASTE_EXAMPLES,
+    TASTE_WEIGHTS,
+    fit_srgb_oklab,
+    from_oklab,
+    generate_palette,
+    infer_scene_spec,
+    parse_free_palette,
+    to_oklab,
+)
 
 N_COLORS = 6
 LUT_SIZE = 60  # кратно N_COLORS: опорные цвета попадают точно в ячейки таблицы
 SCENE = "__scene__"  # режим «как у сцены»: палитру выбирает открытая экранная сцена
 AUTO = "__auto__"  # автовыбор: палитру выбирает характер музыки
+FREE = "__free__"  # свободный режим: палитра генерируется в OKLab прямо из музыки и вкуса
 DEFAULT_PRESET = "Радуга"
+
+_NOTE_INDEX = {n: i for i, n in enumerate(("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"))}
+
+
+def _harmony_hue(harmony) -> float | None:
+    """Корень аккорда (или тональности) по квинтовому кругу 0..1 — как uChordHue в visual.js."""
+    src = harmony.chord or (harmony.key.split()[0] if harmony.key else "")
+    if not src:
+        return None
+    root = src[:-1] if src.endswith("m") else src
+    idx = _NOTE_INDEX.get(root)
+    return ((idx * 7) % 12) / 12.0 if idx is not None else None
 
 PRESETS: dict[str, list[tuple[float, float, float]]] = {
     "Радуга": [(1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0)],
@@ -44,34 +68,7 @@ PRESETS.update({
     "Собор": [(0.09, 0.21, 0.56), (0.08, 0.42, 0.40), (0.88, 0.66, 0.22), (0.66, 0.11, 0.17), (0.34, 0.12, 0.44), (0.14, 0.16, 0.42)],
 })
 
-# ---------- OKLab ----------
-
-_M1 = np.array([[0.4122214708, 0.5363325363, 0.0514459929],
-                [0.2119034982, 0.6806995451, 0.1073969566],
-                [0.0883024619, 0.2817188376, 0.6299787005]])
-_M2 = np.array([[0.2104542553, 0.7936177850, -0.0040720468],
-                [1.9779984951, -2.4285922050, 0.4505937099],
-                [0.0259040371, 0.7827717662, -0.8086757660]])
-_M1_INV = np.linalg.inv(_M1)
-_M2_INV = np.linalg.inv(_M2)
-
-
-def _to_linear(c: np.ndarray) -> np.ndarray:
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def _to_srgb(c: np.ndarray) -> np.ndarray:
-    c = np.clip(c, 0.0, 1.0)
-    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
-
-
-def to_oklab(rgb: np.ndarray) -> np.ndarray:
-    return np.cbrt(_to_linear(np.asarray(rgb, np.float64)) @ _M1.T) @ _M2.T
-
-
-def from_oklab(lab: np.ndarray) -> np.ndarray:
-    lms = (np.asarray(lab, np.float64) @ _M2_INV.T) ** 3
-    return _to_srgb(lms @ _M1_INV.T)
+# ---------- LUT и палитра ----------
 
 
 def build_lut(colors: np.ndarray, size: int = LUT_SIZE) -> np.ndarray:
@@ -477,6 +474,7 @@ class PaletteManager:
         self.scene_name = ""
         self.scene_own: dict[str, list] = {}
         self.scene_adapt: dict[str, float] = dict(FULL_ADAPT)  # сила подстройки для открытой сцены
+        self.scene_free_explicit: dict = {}  # слот `// free-palette:` открытой сцены
         self.scene_presets: dict[str, dict[str, list]] = {
             sname: {n: c for n, c in _dict(presets).items() if isinstance(n, str) and _valid(c)}
             for sname, presets in _dict(saved.get("scene_presets")).items() if isinstance(sname, str)
@@ -488,7 +486,7 @@ class PaletteManager:
             if isinstance(sname, str) and isinstance(choice, dict)
         }
         mode = saved.get("mode", SCENE)
-        self.mode = mode if mode in (SCENE, AUTO, "preset") else SCENE
+        self.mode = mode if mode in (SCENE, AUTO, FREE, "preset") else SCENE
         self.preset = saved.get("preset", DEFAULT_PRESET)
         if not self._exists(self.preset):
             self.preset = DEFAULT_PRESET
@@ -499,6 +497,7 @@ class PaletteManager:
         self.scene_name = ""
         self.scene_palette = DEFAULT_PRESET
         self.scene_defaults: list[str] = []
+        self.scene_free_spec: FreePaletteSpec = infer_scene_spec(self._preset_colors(self.scene_palette))
 
         candidates = saved.get("auto_candidates")
         self.auto_candidates = [n for n in candidates if self._exists(n)] if isinstance(candidates, list) else []
@@ -549,6 +548,17 @@ class PaletteManager:
         self._next_chapter = 1
         self._deferred_chapter: tuple[int, bool] | None = None  # (глава, is_return) в ожидании dwell
 
+        # Свободный режим («из музыки») и вкусовой калибратор.
+        self.free_colors = np.asarray(self._preset_colors(self.scene_palette), np.float32)
+        self.free_reason = ""
+        self._free_chapter_colors: dict[int, np.ndarray] = {}
+        self._free_home_hue: float | None = None
+        self._free_gen_mood: np.ndarray | None = None
+        self._free_needs_gen = self.mode == FREE
+        self._free_variation = 0
+        self._last_chord_hue = 0.0
+        self.taste_examples: list[dict] = _clean_taste_examples(saved.get("taste_examples"))
+
         examples = saved.get("examples", {})
         self.examples: dict[str, list[list[float]]] = {
             name: [list(map(float, e)) for e in points if _valid([e[:3]], 1) and len(e) == len(MOOD_KEYS)][-MAX_EXAMPLES:]
@@ -557,6 +567,7 @@ class PaletteManager:
         }
         self.mood = np.zeros(len(MOOD_KEYS))
         self._mood_history: deque[np.ndarray] = deque(maxlen=int(self.LEARN_WINDOW / self.MOOD_SAMPLE))
+        self._taste_history: deque[np.ndarray] = deque(maxlen=int(self.LEARN_WINDOW / self.MOOD_SAMPLE))
         self._mood_timer = 0.0
         self._publish_timer = 0.0
         self._live_lab = to_oklab(self.base_colors())
@@ -568,6 +579,8 @@ class PaletteManager:
             return np.asarray(self._preset_colors(self.scene_palette), np.float32)
         if self.mode == AUTO:
             return np.asarray(self._preset_colors(self.auto_current), np.float32)
+        if self.mode == FREE:
+            return self.free_colors
         return self.colors
 
     def update(self, f: Features, dt: float) -> Palette:
@@ -575,12 +588,22 @@ class PaletteManager:
         dt = max(float(dt), 0.0)
         self._elapsed += dt
         self.mood = mood_vector(f)
+        ch = _harmony_hue(f.harmony)
+        if ch is not None:
+            self._last_chord_hue = ch
         self._mood_timer += dt
         if self._mood_timer >= self.MOOD_SAMPLE:
             self._mood_timer = 0.0
             if f.level > 0.05:  # тишина в пример не входит
+                cur_p = portrait_from_features(f)
+                fp = np.array(
+                    [f.energy, f.punch, f.density, f.brightness, 0.5 + cur_p.valence,
+                     cur_p.pitch_h if cur_p.pitch_w > 0.1 else 0.5],
+                    np.float64,
+                )
                 with self._lock:
                     self._mood_history.append(self.mood.copy())
+                    self._taste_history.append(fp)
         switched = self._auto_step(f, dt)
         self._publish_timer += dt
         if self._publish_timer >= 1.0:
@@ -589,7 +612,7 @@ class PaletteManager:
         with self._lock:
             target = self.base_colors()
             if self.adaptive:
-                if self.colorscript and self.mode != AUTO and self.cs_contrast > 0.0:
+                if self.colorscript and self.mode not in (AUTO, FREE) and self.cs_contrast > 0.0:
                     scale = self.cs_contrast / 0.65
                     grade = (
                         float(np.clip(self._cs_grade[0] * scale, -0.15, 0.18)),
@@ -641,6 +664,15 @@ class PaletteManager:
                 "auto_current": self.auto_current,
                 "auto_candidates": active,
                 "auto_reason": self.auto_reason,
+                "free_reason": self.free_reason,
+                "taste_count": sum(1 for ex in self.taste_examples if not self.scene_name or ex.get("scene") == self.scene_name),
+                "taste_total": len(self.taste_examples),
+                "scene_free_spec": {
+                    "style": self.scene_free_spec.style,
+                    "light": [round(x, 2) for x in self.scene_free_spec.light],
+                    "chroma": [round(x, 2) for x in self.scene_free_spec.chroma],
+                    "hues": [round(x, 0) for x in self.scene_free_spec.hues] if self.scene_free_spec.hues else None,
+                },
                 "mood": [round(float(x), 2) for x in self.mood],
                 "mood_labels": list(MOOD_LABELS),
                 "ranking": [
@@ -666,6 +698,7 @@ class PaletteManager:
             "auto_candidates": list(self.auto_candidates),
             "scene_candidates": {k: list(v) for k, v in self.scene_candidates.items()},
             "examples": self.examples,
+            "taste_examples": self.taste_examples,
             "user_presets": self.user_presets,
             "scene_presets": self.scene_presets,
             "scene_choices": self._all_choices(),
@@ -682,6 +715,11 @@ class PaletteManager:
                 self.mode = AUTO
                 self._auto_needs_pick = True
                 self._waiting_for_audio = False
+            elif name == FREE:
+                self.mode = FREE
+                self._free_needs_gen = True
+                self._free_variation = 0
+                self._waiting_for_audio = False
             elif self._exists(name):
                 self.mode, self.preset = "preset", name
                 self.colors = np.asarray(self._preset_colors(name), np.float32)
@@ -692,19 +730,32 @@ class PaletteManager:
         if not 0 <= index < N_COLORS or not _valid([rgb], 1):
             return
         with self._lock:
-            if self.mode != "preset":  # правка палитры сцены или автовыбора превращает её в выбранный пресет
-                source = self.scene_palette if self.mode == SCENE else self.auto_current
-                self.mode, self.preset = "preset", source
-                self.colors = np.asarray(self._preset_colors(source), np.float32)
+            if self.mode != "preset":  # правка палитры сцены/авто/свободного превращает её в ручной пресет
+                if self.mode == FREE:
+                    self.mode, self.preset = "preset", self.scene_palette
+                    self.colors = self.free_colors.copy()
+                else:
+                    source = self.scene_palette if self.mode == SCENE else self.auto_current
+                    self.mode, self.preset = "preset", source
+                    self.colors = np.asarray(self._preset_colors(source), np.float32)
             self.colors = self.colors.copy()
             self.colors[index] = np.clip(np.asarray(rgb, np.float32), 0.0, 1.0)
             self.modified = True
         self._changed()
 
+    def regenerate(self) -> None:
+        """Свободный режим: сгенерировать свежую вариацию под текущую музыку и вкус (кнопка 🎲)."""
+        with self._lock:
+            if self.mode != FREE:
+                return
+            self._free_variation += 1
+            self._free_generate_current("новая вариация", transition=self.TRANSITION, variation=self._free_variation)
+        self._changed(persist=False)
+
     def save(self, name: str, colors=None, scene_only: bool = False) -> bool:
         """Своя палитра: для всех сцен или (scene_only) только для открытой."""
         name = name.strip()[:40]
-        if not name or name in PRESETS or name in (SCENE, AUTO) or name in self.scene_own:
+        if not name or name in PRESETS or name in (SCENE, AUTO, FREE) or name in self.scene_own:
             return False
         if colors is not None and not _valid(colors):
             return False
@@ -836,32 +887,71 @@ class PaletteManager:
         self._changed()
 
     def learn(self) -> tuple[bool, str]:
-        """«Эта палитра подходит к этой музыке»: запоминает характер последних
-        секунд звучания как пример для текущей палитры."""
+        """«Эта палитра подходит к этой музыке»: запоминает отпечаток последних секунд
+        звучания, сцену и сами 6 цветов (для калибратора свободного режима), а для
+        именованной палитры — ещё и пример для автовыбора пресетов."""
         with self._lock:
             history = list(self._mood_history)
-            name = self._current_name()
+            taste_hist = list(self._taste_history)
             if len(history) * self.MOOD_SAMPLE < self.LEARN_MIN:
                 return False, "Мало звука: дайте музыке поиграть хотя бы 5 секунд"
-            example = [round(float(x), 3) for x in np.mean(history, axis=0)]
-            points = self.examples.setdefault(name, [])
-            points.append(example)
-            del points[:-MAX_EXAMPLES]
-            if self.scene_name:
-                pool = self.active_candidates()
-                if name not in pool:
-                    self.scene_candidates[self.scene_name] = [*pool, name]
+
+            # 1. Вкусовой калибратор: запоминает отпечаток (6D), сцену и сами цвета.
+            if taste_hist:
+                fp = [round(float(x), 3) for x in np.mean(taste_hist, axis=0)]
+            else:
+                m4 = [round(float(x), 3) for x in np.mean(history, axis=0)]
+                fp = [*m4, 0.5, 0.5]
+            self.taste_examples.append({
+                "scene": self.scene_name,
+                "features": fp,
+                "colors": _rounded(self.base_colors()),
+            })
+            del self.taste_examples[:-MAX_TASTE_EXAMPLES]
+            scene_taste_count = sum(
+                1 for ex in self.taste_examples if not self.scene_name or ex.get("scene") == self.scene_name
+            )
+
+            # 2. В свободном режиме название пресета не привязываем — только вкусовой пример.
+            if self.mode == FREE:
+                msg = f"Запомнил эти цвета для такой музыки (примеров вкуса: {scene_taste_count})"
+            else:
+                name = self._current_name()
+                example = [round(float(x), 3) for x in np.mean(history, axis=0)]
+                points = self.examples.setdefault(name, [])
+                points.append(example)
+                del points[:-MAX_EXAMPLES]
+                if self.scene_name:
+                    pool = self.active_candidates()
+                    if name not in pool:
+                        self.scene_candidates[self.scene_name] = [*pool, name]
+                msg = f"Запомнил: «{name}» подходит к такой музыке (примеров: {len(points)})"
         self._changed()
-        return True, f"Запомнил: «{name}» подходит к такой музыке (примеров: {len(points)})"
+        return True, msg
 
     def forget(self, name: str) -> None:
         with self._lock:
-            self.examples.pop(name, None)
+            if name == FREE:
+                if self.scene_name:
+                    self.taste_examples = [ex for ex in self.taste_examples if ex.get("scene") != self.scene_name]
+                else:
+                    self.taste_examples.clear()
+            else:
+                self.examples.pop(name, None)
         self._changed()
+
+    def _rebuild_scene_free_spec(self) -> None:
+        extra = list(self.scene_own.values())
+        self.scene_free_spec = infer_scene_spec(
+            self._preset_colors(self.scene_palette),
+            extra_palettes=extra,
+            explicit=self.scene_free_explicit,
+            adapt_weights=self.scene_adapt,
+        )
 
     def set_scene_palette(
         self, name: str, scene: str = "", defaults: list[str] | None = None, own: dict | None = None,
-        adapt_weights: dict | None = None,
+        adapt_weights: dict | None = None, free_spec: dict | None = None,
     ) -> None:
         """Открыта сцена: её родная палитра, подходящие общие и свои палитры из файла.
         При смене сцены запоминает выбор прошлой и возвращает выбор новой."""
@@ -869,6 +959,7 @@ class PaletteManager:
             switching = bool(scene) and scene != self.scene_name
             clean_own = {n: _rounded(c) for n, c in _dict(own).items() if isinstance(n, str) and _valid(c)}
             own_changed = own is not None and clean_own != self.scene_own
+            free_changed = free_spec is not None and free_spec != self.scene_free_explicit
             if switching:
                 if self.scene_name:
                     self.scene_choices[self.scene_name] = self._choice()
@@ -877,27 +968,39 @@ class PaletteManager:
                 self.scene_own = clean_own if own is not None else {}
             if adapt_weights is not None or switching:
                 self.scene_adapt = {**FULL_ADAPT, **(adapt_weights or {})}
+            if free_spec is not None or switching:
+                self.scene_free_explicit = dict(free_spec or {})
             name = name if self._exists(name) else DEFAULT_PRESET
             clean_defaults = [n for n in (defaults or []) if self._exists(n)]
             changed = (
                 switching
                 or own_changed
+                or free_changed
                 or name != self.scene_palette
                 or (defaults is not None and clean_defaults != self.scene_defaults)
             )
             if not changed:
                 return
             self.scene_palette = name
+            self._rebuild_scene_free_spec()
             if switching:
                 self._restore_choice(self.scene_choices.get(scene))
                 self._section_palettes.clear()
                 self._palette_used_at.clear()
+                self._free_chapter_colors.clear()
+                self._free_home_hue = None
+                self._free_variation = 0
                 self._deferred_chapter = None
                 self._transition = self.TRANSITION
+            elif free_changed and self.mode == FREE:
+                self._free_chapter_colors.clear()
+                self._free_needs_gen = True
             if defaults is not None:
                 self.scene_defaults = clean_defaults
             if self.mode == AUTO and self.auto_current not in self.active_candidates():
                 self._auto_needs_pick = True
+            if self.mode == FREE and switching:
+                self._free_needs_gen = True
         self._changed(persist=False)
 
     # ----- автовыбор и колорскрипт -----
@@ -928,6 +1031,9 @@ class PaletteManager:
         self._section_chapters.clear()
         self._section_palettes.clear()
         self._palette_used_at.clear()
+        self._free_chapter_colors.clear()
+        self._free_home_hue = None
+        self._free_variation = 0
         self._cs_chapter = 0
         self._cs_grade = (0.0, 0.0, 0.0)
         self._grade_since = 0.0
@@ -966,11 +1072,17 @@ class PaletteManager:
             and self._track_bpm > 0.0
             and _octave_bpm_diff(f.clock.bpm, self._track_bpm) > self.GAPLESS_BPM_JUMP
         )
-        mood_jumped = (
-            self._track_mood is not None
-            and mood_distance(self.mood, self._track_mood) > self.GAPLESS_MOOD_JUMP
-        )
-        return tempo_jumped or mood_jumped
+        if tempo_jumped:
+            return True
+        if self._track_mood is None or mood_distance(self.mood, self._track_mood) <= self.GAPLESS_MOOD_JUMP:
+            return False
+        # Если темп не сменился и музыка вернулась в характер уже знакомой части этого трека (припев → куплет),
+        # это возврат главы, а не склейка нового трека.
+        label = f.clock.section
+        info = self._section_chapters.get(label) if label >= 0 else None
+        if info is not None and mood_distance(self.mood, info.mood) <= self.RETURN_MOOD_LIMIT:
+            return False
+        return True
 
     def _observe_structure(self, f: Features, dt: float) -> tuple[bool, tuple[int, bool, tuple[float, float, float]] | None, bool]:
         """Пассивно отслеживает треки и главы (даже при colorscript=False).
@@ -1171,11 +1283,162 @@ class PaletteManager:
             self._section_palettes[chapter] = name
         return True
 
+    def _free_generate_current(
+        self, reason_text: str, transition: float, chapter: int | None = None, variation: int = 0,
+    ) -> bool:
+        """Генерирует новую 6-цветную палитру в OKLab для текущей главы свободного режима."""
+        ch = self._cs_chapter if chapter is None else chapter
+        p = self._portrait
+        home = self._home_portrait
+        delta_warm = 0.0
+        if ch > 0 and home is not None:
+            delta_warm = (p.valence - home.valence) + 0.5 * (p.energy - home.energy) + 0.3 * (p.brightness - home.brightness)
+        colors, base_hue = generate_palette(
+            energy=float(self.mood[0]),
+            punch=float(self.mood[1]),
+            density=float(self.mood[2]),
+            brightness=float(self.mood[3]),
+            valence=p.valence,
+            pitch_h=p.pitch_h,
+            pitch_w=p.pitch_w,
+            chord_hue=self._last_chord_hue,
+            spec=self.scene_free_spec,
+            chapter=ch,
+            home_hue=self._free_home_hue,
+            delta_warm=delta_warm,
+            contrast_strength=self.cs_contrast,
+            taste_examples=self.taste_examples,
+            scene_name=self.scene_name,
+            variation=variation,
+        )
+        self.free_colors = colors
+        self.free_reason = reason_text
+        self._free_gen_mood = self.mood.copy()
+        self._auto_since = 0.0
+        self._auto_drift_timer = 0.0
+        self._transition = transition
+        self._free_chapter_colors[ch] = colors.copy()
+        if ch == 0 or self._free_home_hue is None:
+            self._free_home_hue = base_hue
+        return True
+
+    def _free_step(
+        self,
+        f: Features,
+        dt: float,
+        detector_event: str | None,
+        track_event: bool,
+        settled_chapter: tuple[int, bool, tuple[float, float, float]] | None,
+        gapless_track: bool,
+    ) -> bool:
+        """Логика свободного режима поверх колорскрипта глав и защиты от склеек треков."""
+        self._auto_since += dt
+        self._auto_drift_timer += dt
+        dwell = self.cs_dwell if self.colorscript else self.AUTO_DWELL
+
+        # Новый трек после паузы.
+        if track_event or (detector_event == "track" and self._elapsed - self._track_started_at > 3.0):
+            if not track_event:
+                self._reset_track_script()
+            self._auto_pending = (self.AUTO_TRACK_SETTLE_CS, "track")
+            self._deferred_chapter = None
+
+        # Новый трек без паузы.
+        if gapless_track:
+            self._auto_pending = None
+            self._deferred_chapter = None
+            self._anchor_opening_section(f)
+            return self._free_generate_current("новый трек", self.AUTO_SECTION_TRANSITION, chapter=0)
+
+        # Fallback ChangeDetector, если колорскрипт выключен или PartTracker молчит (эмбиент).
+        if detector_event == "section" and (not self.colorscript or (self._elapsed - self._last_part_event_at) >= 10.0):
+            if self._auto_pending is None or self._auto_pending[1] != "track":
+                self._auto_pending = (self.AUTO_SETTLE["section"], "section")
+
+        # Первая генерация при включении режима: не залипаем на тишине старта.
+        if self._free_needs_gen:
+            if f.level < 0.05:
+                self._waiting_for_audio = True
+                return False
+            if self._waiting_for_audio and self._sound_since < self.START_SETTLE:
+                return False
+            self._free_needs_gen = False
+            self._waiting_for_audio = False
+            self._auto_pending = None
+            self._anchor_opening_section(f)
+            return self._free_generate_current("по текущей музыке", self.TRANSITION, chapter=0)
+
+        # Подтверждённая глава от PartTracker (когда колорскрипт включён).
+        if self.colorscript and settled_chapter is not None:
+            chapter, is_return, _grade = settled_chapter
+            if self._auto_since >= dwell:
+                self._deferred_chapter = None
+                return self._free_apply_chapter(chapter, is_return)
+            if dwell - self._auto_since <= self._defer_window():
+                self._deferred_chapter = (chapter, is_return)
+
+        # Отложенная глава дождалась конца выдержки.
+        if self.colorscript and self._deferred_chapter is not None and self._auto_since >= dwell:
+            chapter, is_return = self._deferred_chapter
+            self._deferred_chapter = None
+            if chapter == self._cs_chapter:
+                return self._free_apply_chapter(chapter, is_return)
+
+        # Отложенный старт трека или fallback-секция.
+        if self._auto_pending is not None:
+            wait, reason = self._auto_pending
+            wait -= dt
+            if wait > 0:
+                self._auto_pending = (wait, reason)
+                return False
+            self._auto_pending = None
+            if reason == "track":
+                self._anchor_opening_section(f)
+                return self._free_generate_current("новый трек", self.AUTO_SECTION_TRANSITION, chapter=0)
+            if self.colorscript and self._is_gapless_new_track(f, 1.0):
+                self._reset_track_script()
+                if f.clock.confidence > 0.45 and f.clock.bpm > 0.0:
+                    self._track_bpm = f.clock.bpm
+                self._track_mood = self.mood.copy()
+                self._anchor_opening_section(f)
+                return self._free_generate_current("новый трек", self.AUTO_SECTION_TRANSITION, chapter=0)
+            if self._auto_since >= dwell:
+                chapter = self._next_chapter
+                self._next_chapter += 1
+                self._cs_chapter = chapter
+                letter = _chapter_letter(chapter)
+                return self._free_generate_current(f"новая часть ({letter})", self.AUTO_SECTION_TRANSITION, chapter=chapter)
+            return False
+
+        # Плавный дрейф (в эмбиенте или если музыка заметно ушла от момента генерации без границ частей).
+        if self._auto_drift_timer >= self.AUTO_DRIFT_CHECK and self._auto_since >= dwell:
+            self._auto_drift_timer = 0.0
+            quiet_parts = (not self.colorscript) or (self._elapsed - self._last_part_event_at) >= 18.0
+            if quiet_parts and self._free_gen_mood is not None and mood_distance(self.mood, self._free_gen_mood) >= 0.18:
+                return self._free_generate_current("музыка сменилась", self.AUTO_SECTION_TRANSITION, chapter=self._cs_chapter)
+        return False
+
+    def _free_apply_chapter(self, chapter: int, is_return: bool) -> bool:
+        letter = _chapter_letter(chapter)
+        if is_return and chapter in self._free_chapter_colors:
+            self.free_colors = self._free_chapter_colors[chapter].copy()
+            self.free_reason = f"вернулась часть ({letter})" if letter else "вернулась часть трека"
+            self._free_gen_mood = self.mood.copy()
+            self._auto_since = 0.0
+            self._auto_drift_timer = 0.0
+            self._transition = self.AUTO_SECTION_TRANSITION
+            return True
+        reason = f"новая часть ({letter})" if letter else "новая часть трека"
+        return self._free_generate_current(reason, self.AUTO_SECTION_TRANSITION, chapter=chapter)
+
     def _auto_step(self, f: Features, dt: float) -> bool:
         """Следит за сменами в музыке и при необходимости меняет пресет. True — сменил."""
         detector_event = self._detector.update(f, dt)
         with self._lock:
             track_event, settled_chapter, gapless_track = self._observe_structure(f, dt)
+
+            if self.mode == FREE:
+                return self._free_step(f, dt, detector_event, track_event, settled_chapter, gapless_track)
 
             # Режим «как было»: прежняя логика на ChangeDetector и ближайшем #1 без колорскрипта.
             if not self.colorscript:
@@ -1366,6 +1629,8 @@ class PaletteManager:
             return self.scene_palette
         if self.mode == AUTO:
             return self.auto_current
+        if self.mode == FREE:
+            return FREE
         return self.preset
 
     def _scene_user(self) -> dict[str, list]:
@@ -1411,7 +1676,7 @@ class PaletteManager:
         preset = choice.get("preset", "")
         if mode == "preset" and not self._exists(preset):
             mode = SCENE
-        self.mode = mode if mode in (SCENE, AUTO, "preset") else SCENE
+        self.mode = mode if mode in (SCENE, AUTO, FREE, "preset") else SCENE
         if self.mode == "preset":
             self.preset = preset
             colors = choice.get("colors")
@@ -1421,6 +1686,8 @@ class PaletteManager:
             self.modified = False
         if self.mode == AUTO:
             self._auto_needs_pick = True
+        elif self.mode == FREE:
+            self._free_needs_gen = True
 
     def _all_choices(self) -> dict[str, dict]:
         choices = dict(self.scene_choices)
@@ -1431,6 +1698,28 @@ class PaletteManager:
     def _changed(self, persist: bool = True) -> None:
         if self._on_change is not None:
             self._on_change(persist)
+
+
+def _clean_taste_examples(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    result: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        scene = item.get("scene", "")
+        feats = item.get("features")
+        cols = item.get("colors")
+        if not isinstance(scene, str) or not isinstance(feats, list) or len(feats) != len(TASTE_WEIGHTS):
+            continue
+        try:
+            fp = [round(float(x), 3) for x in feats]
+        except (TypeError, ValueError):
+            continue
+        if not all(np.isfinite(fp)) or not _valid(cols):
+            continue
+        result.append({"scene": scene, "features": fp, "colors": _rounded(cols)})
+    return result[-MAX_TASTE_EXAMPLES:]
 
 
 def _rounded(colors: np.ndarray) -> list:

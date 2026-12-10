@@ -162,6 +162,16 @@ def test_remote_route_and_scene_params_ws_sync(tmp_path):
             assert cs_msg is not None and palettes.colorscript is False
             assert cs_msg["cs_sensitivity"] == 0.8 and cs_msg["cs_dwell"] == 10.0 and cs_msg["cs_contrast"] == 0.9
 
+            await ws1.send_json({"type": "palette_select", "name": "__free__"})
+            await ws1.send_json({"type": "palette_regenerate"})
+            free_msg = None
+            for _ in range(15):
+                msg = await ws2.receive_json(timeout=2.0)
+                if msg.get("type") == "palette_state" and msg.get("mode") == "__free__" and msg.get("free_reason") == "новая вариация":
+                    free_msg = msg
+                    break
+            assert free_msg is not None and len(free_msg["colors"]) == 6
+
             await ws1.close()
             await ws2.close()
 

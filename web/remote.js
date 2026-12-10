@@ -169,8 +169,9 @@ function renderPalettes() {
   $("pal-adaptive").checked = state.adaptive;
   const list = $("palette-list");
   const modeCards = [
-    { id: "scene", label: "Палитра сцены", sub: state.scenePalette || "" },
-    { id: "auto", label: "Автоподбор", sub: state.autoCurrent || "" },
+    { id: "__scene__", label: "Палитра сцены", sub: state.scenePalette || "" },
+    { id: "__auto__", label: "Автоподбор", sub: state.autoCurrent || "" },
+    { id: "__free__", label: "Свободный", sub: "Из музыки" },
   ].map((m) => {
     const btn = document.createElement("button");
     btn.type = "button";

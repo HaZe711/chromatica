@@ -4,6 +4,7 @@
 
 const SCENE = "__scene__";
 const AUTO = "__auto__";
+const FREE = "__free__";
 
 export const toHex = (rgb) =>
   "#" + rgb.map((c) => Math.round(Math.min(Math.max(c, 0), 1) * 255).toString(16).padStart(2, "0")).join("");
@@ -196,6 +197,7 @@ export function createPaletteUI(root, send) {
       const list = [
         option(SCENE, `Как у сцены (${p.scene_palette})`),
         option(AUTO, `Автовыбор (${p.auto_current})`),
+        option(FREE, "Свободный (из музыки)"),
         ...group("Палитры сцены", ofScene),
         ...group("Подходят к сцене", fits),
         ...group("Свои", rest.filter((x) => x.scope === "user")),
@@ -203,10 +205,13 @@ export function createPaletteUI(root, send) {
       ];
       select.replaceChildren(...list);
     }
-    if (document.activeElement !== select) select.value = p.mode === SCENE || p.mode === AUTO ? p.mode : p.preset;
+    if (document.activeElement !== select) {
+      select.value = p.mode === SCENE || p.mode === AUTO || p.mode === FREE ? p.mode : p.preset;
+    }
 
     // Автовыбор: чипсы для текущей сцены с мини-градиентом.
     const auto = p.mode === AUTO;
+    const free = p.mode === FREE;
     $(".pal-auto").hidden = !auto;
     $(".pal-auto-head").textContent = p.scene_name
       ? "Палитры в автовыборе для этой сцены (клик — включить/убрать):"
@@ -318,13 +323,24 @@ export function createPaletteUI(root, send) {
     const ranking = p.ranking.map(([name, d]) => `${name} (${d.toFixed(2)})`).join(" · ");
     $(".pal-why").textContent = auto ? `Ближе всего к звуку: ${ranking}` : "";
 
-    const examples = p.examples[p.current] || 0;
-    $(".pal-learn").textContent = `«${p.current}» подходит к этой музыке`;
-    $(".pal-forget").textContent = `Забыть примеры (${examples})`;
-    $(".pal-forget").hidden = !examples;
+    const dice = $(".pal-dice");
+    dice.title = free ? "Сгенерировать свежую вариацию под текущую музыку" : "Подобрать случайную гармонию из 6 цветов";
+
+    if (free) {
+      const tasteCount = p.taste_count || 0;
+      $(".pal-learn").textContent = "Эти цвета подходят к музыке";
+      $(".pal-forget").textContent = `Забыть вкус (${tasteCount})`;
+      $(".pal-forget").hidden = !tasteCount;
+    } else {
+      const examples = p.examples[p.current] || 0;
+      $(".pal-learn").textContent = `«${p.current}» подходит к этой музыке`;
+      $(".pal-forget").textContent = `Забыть примеры (${examples})`;
+      $(".pal-forget").hidden = !examples;
+    }
 
     if (noteTimer) return;
     if (p.modified) note(`«${p.preset}» изменён — можно сохранить как свой пресет или сбросить`);
+    else if (free) note(p.free_reason ? `Свободный режим — ${p.free_reason}` : "Свободный режим: палитра создаётся из музыки");
     else if (auto && p.auto_reason) note(`Автовыбор: «${p.auto_current}» — ${p.auto_reason}`);
     else note("");
   }
@@ -357,11 +373,18 @@ export function createPaletteUI(root, send) {
   $(".pal-reset-cands").onclick = () => send({ type: "palette_reset_candidates" });
   $(".pal-learn").onclick = () => send({ type: "palette_learn" });
   $(".pal-dice").onclick = () => {
+    if (state?.mode === FREE) {
+      send({ type: "palette_regenerate" });
+      return;
+    }
     const colors = randomHarmony();
     colors.forEach((color, index) => send({ type: "palette_color", index, color }));
   };
   $(".pal-forget").onclick = () => {
-    if (state && confirm(`Забыть все примеры для «${state.current}»?`)) send({ type: "palette_forget", name: state.current });
+    if (!state) return;
+    const isFree = state.mode === FREE;
+    const label = isFree ? "все вкусовые примеры для этой сцены" : `все примеры для «${state.current}»`;
+    if (confirm(`Забыть ${label}?`)) send({ type: "palette_forget", name: isFree ? FREE : state.current });
   };
   $(".pal-delete").onclick = () => {
     if (state && confirm(`Удалить пресет «${state.preset}»?`)) send({ type: "palette_delete", name: state.preset });

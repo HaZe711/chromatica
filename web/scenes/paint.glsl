@@ -8,6 +8,7 @@
 // scene-palette: Киноварь = #060507, #380509, #8c0c0f, #cf2014, #d48214, #1b0509
 // scene-palette: Аметист = #0c051a, #2e0d54, #632494, #c49ce0, #ebe4f2, #19123d
 // adapt: 0.6
+// free-palette: style=pigment, light=0.14..0.92, chroma=0.05..0.17
 // bloom: 0.2
 // threshold: 0.85
 // exposure: 1.0
