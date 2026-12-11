@@ -24,6 +24,7 @@ monitor, in a browser, or on a TV.
 **[On a TV](#on-a-tv)** ·
 **[Scenes](#scenes)** ·
 **[Palette](#palette)** ·
+**[Design notes](#design-notes)** ·
 **[How it works](#how-it-works)** ·
 **[Development](#development)**
 
@@ -38,11 +39,16 @@ monitor, in a browser, or on a TV.
 - **Music analysis, not just loudness.** Mel spectrum, kicks and onsets,
   melody (vocal) pitch, chords and major/minor mood, tempo, beats and bars,
   section changes, build-ups and drops.
+- **Visuals that feel the music.** A beat clock runs in the browser, so scenes
+  wind up before the beat instead of reacting after it; they hold back on
+  build-ups, open up on drops and exhale in breakdowns. The design is grounded
+  in [research](docs/research/00-index.md) on music, motion, color and emotion.
 - **10 GLSL scenes**, from a classic spectrum to wet paint, northern lights and
   marbled smoke. Parameter sliders with an "auto" mode
   that lets a value follow the character of the music.
-- **OKLab palettes**: 15 presets, manual editing, automatic selection by sound
-  and gentle hue adaptation.
+- **OKLab palettes** that follow the mood: palettes of each scene, a color
+  script by track sections, a free mode that composes palettes from the music
+  itself, and ♡ / 👎 buttons that teach it your taste.
 - **TV and phone.** The visuals open in a TV browser over Wi-Fi, and your phone
   becomes a remote.
 - **Live editing.** Save a `.glsl` file and the scene updates within a second,
@@ -60,7 +66,7 @@ monitor, in a browser, or on a TV.
 <table>
   <tr>
     <td><img src="docs/screenshots/paint.jpg" alt=""><br><sub><b>Paint</b>: thick wet paint with relief</sub></td>
-    <td><img src="docs/screenshots/aurora.jpg" alt=""><br><sub><b>Aurora</b>: northern lights over a forest lake</sub></td>
+    <td><img src="docs/screenshots/aurora.jpg" alt=""><br><sub><b>Aurora</b>: northern lights over a stone cape</sub></td>
     <td><img src="docs/screenshots/ether.jpg" alt=""><br><sub><b>Ether</b>: silky marbled smoke</sub></td>
   </tr>
   <tr>
@@ -122,6 +128,9 @@ TV mode has not been tested on real TVs yet; reports are welcome.
 | --- | --- |
 | `←` `→` | switch scene |
 | `F` or double-click | full screen |
+| `Space` | open the scene list; `Esc` closes panels |
+| `S` · `C` · `T` · `I` · `V` | scenes · palette · scene parameters · images · TV and screens |
+| `L` · `X` | ♡ like / 👎 dislike the current colors |
 | `H` | hide the hint |
 
 Settings are saved to `settings.json` next to the program.
@@ -131,10 +140,10 @@ Settings are saved to `settings.json` next to the program.
 | Scene | What it is |
 | --- | --- |
 | Nebula (Туманность) | a spectrum ring pulled into a vortex of trails |
-| Paint (Краски) | thick wet paint with relief and highlights |
+| Paint (Краски) | thick wet paint with relief; hits send waves through it, six palettes of its own |
 | Swarm (Рой) | 65 thousand particles in a vortex field, bursting on kicks |
-| Aurora (Аврора) | volumetric northern lights over a forest lake, a calm scene |
-| Ink (Чернила) | smoky ink veils from beats and a melody quill; has a "light water" mode |
+| Aurora (Аврора) | volumetric northern lights over a low stone cape and open water, a calm scene |
+| Ink (Чернила) | smoky ink veils from beats and a melody quill drawing arcs; has a "light water" mode |
 | Ether (Эфир) | silky marbled smoke (suminagashi) around a breathing spectrum outline |
 | Harp (Арфа) | glowing strings vibrate with the music while a comet of the voice flies along them |
 | Ripples (Рябь) | water seen from above: beats drop stones, rings and glints |
@@ -154,16 +163,34 @@ now.
 A palette is 6 key colors around a circle, joined by a smooth gradient in the
 perceptual OKLab color space.
 
-- **Scene default**: each scene has its own native palette.
-- **Presets**: 15 built-in palettes, from Rainbow and Neon to Synthwave, Amber
-  and Copper & Ink.
-- **Manual editing**: change any of the 6 colors on screen, save the result as
-  your own preset (★) or reset it.
-- **Auto selection**: picks the closest preset along four dimensions of the
-  music (energy, punch, density, timbre brightness). The "Fits this music"
-  button remembers the character of the last ~15 seconds as an example for the
-  current palette.
-- **Adaptation**: gently follows the mood of the music: major is lighter and warmer, minor darker and cooler, energetic music more saturated.
+- **Per scene**: a scene can bring its own palettes (Paint has six), which
+  are listed only there. Every scene remembers its own choice.
+- **Scene default, presets, auto, free**: the native palette of the scene, one
+  of 15 built-in presets, auto selection of the closest preset by the
+  character of the music, or a free mode that composes a palette from the
+  music (energy, mood, timbre, melody, key).
+- **Manual editing**: change any of the 6 colors on screen and save the result
+  as your own palette (★), for the current scene or for all of them.
+- **Adaptation** (on by default): follows the mood: major is lighter and
+  warmer, minor darker and cooler, energetic music more saturated, breakdowns
+  softer. Each scene sets how strong it is: Aurora keeps its greens, Image
+  keeps the artist's colors.
+- **Color script**: leads color through the sections of a track, like a film
+  color script: new sections bring contrast, returning sections bring back
+  their colors.
+- **Taste**: ♡ remembers the current colors for this kind of music, 👎 changes
+  the palette and avoids similar ones later; both can be undone.
+
+## Design notes
+
+Why the scenes behave the way they do — in Russian for now:
+
+- [docs/music-feel.md](docs/music-feel.md) — working principles: animation,
+  choreography, music videos, concert lighting;
+- [docs/research/](docs/research/00-index.md) — evidence for every pair of
+  music, motion, color and emotion, ideas from film, games and broadcasting,
+  and an audit of the scenes;
+- [docs/roadmap.md](docs/roadmap.md) — what comes next.
 
 ## How it works
 
@@ -179,7 +206,8 @@ LoopbackSource ─▶ Engine ─▶ Analyzer ─▶ Features ─▶ FrameLoop �
 | `chromatica/analysis/pitch.py` | main melody (vocal) pitch from harmonic summation |
 | `chromatica/analysis/dynamics.py`, `harmony.py`, `events.py` | build-ups and drops, chords and key, event stream |
 | `chromatica/analysis/clock.py`, `parts.py` | music clock: tempo, beats, bars and section boundaries |
-| `chromatica/palette.py` | presets, OKLab gradient, auto selection, adaptation |
+| `chromatica/palette.py` | presets, scene palettes, OKLab gradient, auto selection, adaptation, color script, taste |
+| `chromatica/palette_gen.py` | free mode: palettes composed from the music |
 | `chromatica/images.py` | image collection for the Image scene |
 | `chromatica/server.py` | HTTP/WebSocket server, frame broadcast, automatic scene changes |
 | `web/` | build-free frontend: `visual.js` is the WebGL2 engine, `scenes/` the scenes, `remote.html` the remote |
